@@ -1,0 +1,544 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Default-deny catch-all for unauthorized paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidEmailId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_.+\\-@]+$');
+    }
+
+    function isValidDocId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootAdmin() {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() == 'mapacargabombeirosaraguari@gmail.com';
+    }
+
+    function isListedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && exists(/databases/$(database)/documents/admin_directory/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/admin_directory/$(request.auth.token.email.lower())).data.active == true;
+    }
+
+    function isAdmin() {
+      return isBootAdmin() || isListedAdmin();
+    }
+
+    function isP058Enabled() {
+      return exists(/databases/$(database)/documents/public_meta/options)
+        && (!('p058Oculto' in get(/databases/$(database)/documents/public_meta/options).data)
+            || get(/databases/$(database)/documents/public_meta/options).data.p058Oculto != true);
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    // Validation Blueprints for Operator Submissions
+    function isValidRecebimento(d) {
+      return d.keys().hasAll(['id', 'chave_envio', 'unidade', 'militar_id', 'militar_nome', 'ala_id', 'ala_nome', 'criado_em', 'dia_brt', 'status'])
+        && d.keys().hasOnly(['id', 'chave_envio', 'unidade', 'versao_id', 'militar_id', 'militar_nome', 'ala_id', 'ala_nome', 'criado_em', 'dia_brt', 'status', 'hodometro'])
+        && isValidDocId(d.id)
+        && d.chave_envio is string && d.chave_envio.size() >= 12 && d.chave_envio.size() <= 80
+        && isNonEmptyStr(d.unidade, 80)
+        && isNonEmptyStr(d.militar_id, 80)
+        && isNonEmptyStr(d.militar_nome, 160)
+        && isNonEmptyStr(d.ala_id, 80)
+        && isNonEmptyStr(d.ala_nome, 120)
+        && isNonEmptyStr(d.criado_em, 40)
+        && isNonEmptyStr(d.dia_brt, 10)
+        && d.status in ['PROCESSANDO', 'ENVIADO']
+        && (!('hodometro' in d) || (d.hodometro is int && d.hodometro >= 0 && d.hodometro <= 9999999));
+    }
+
+    function isValidAlteracao(d) {
+      return d.keys().hasAll(['id', 'recebimento_id', 'unidade', 'unidade_atual', 'item_id', 'tipo', 'descricao_original', 'criado_em', 'status'])
+        && d.keys().hasOnly([
+          'id', 'recebimento_id', 'unidade', 'unidade_atual', 'item_id', 'tipo',
+          'quantidade_encontrada', 'descricao_original', 'origem_ala', 'criado_em',
+          'status', 'descricao_aprovada', 'analisado_em', 'versao_aprovada',
+          'ultima_verificacao_em', 'ultimo_resultado', 'ultima_quantidade', 'ultima_observacao', 'verificacoes_count',
+          'fotos'
+        ])
+        && isValidDocId(d.id)
+        && isNonEmptyStr(d.recebimento_id, 80)
+        && isNonEmptyStr(d.unidade, 80)
+        && isNonEmptyStr(d.unidade_atual, 80)
+        && isNonEmptyStr(d.item_id, 80)
+        && d.tipo in ['QUANTIDADE', 'CONDICAO']
+        && isNonEmptyStr(d.descricao_original, 800)
+        && isNonEmptyStr(d.criado_em, 40)
+        && d.status in ['PENDENTE', 'APROVADA', 'REJEITADA', 'RESOLVIDA'];
+    }
+
+    function isValidVerificacao(d) {
+      return d.keys().hasAll(['id', 'recebimento_id', 'alteracao_id', 'resultado', 'criado_em'])
+        && d.keys().hasOnly(['id', 'recebimento_id', 'alteracao_id', 'resultado', 'quantidade_encontrada', 'observacao', 'criado_em'])
+        && isValidDocId(d.id)
+        && isNonEmptyStr(d.recebimento_id, 80)
+        && isNonEmptyStr(d.alteracao_id, 80)
+        && d.resultado in ['IGUAL', 'MUDOU', 'RESOLVIDA']
+        && isNonEmptyStr(d.criado_em, 40)
+        && (!('observacao' in d) || isOptStr(d.observacao, 800))
+        && (!('quantidade_encontrada' in d) || isOptStr(d.quantidade_encontrada, 20));
+    }
+
+    function isValidAnexo(d) {
+      return d.keys().hasAll(['id', 'referencia_id', 'criado_em', 'origem'])
+        && d.keys().hasOnly(['id', 'referencia_id', 'drive_file_id', 'nome', 'criado_em', 'origem', 'data_url'])
+        && isValidDocId(d.id)
+        && isNonEmptyStr(d.referencia_id, 80)
+        && isNonEmptyStr(d.criado_em, 40)
+        && d.origem in ['LEGADO_NAO_MIGRADO', 'NOVO_UPLOAD']
+        && (!('data_url' in d) || isOptStr(d.data_url, 900000));
+    }
+
+    function isValidViaturaResposta(d) {
+      return d.keys().hasAll(['id', 'recebimento_id', 'unidade', 'item_id', 'resultado', 'criado_em'])
+        && d.keys().hasOnly(['id', 'recebimento_id', 'unidade', 'item_id', 'resultado', 'observacao', 'criado_em'])
+        && isValidDocId(d.id)
+        && isNonEmptyStr(d.recebimento_id, 80)
+        && isNonEmptyStr(d.unidade, 80)
+        && isNonEmptyStr(d.item_id, 80)
+        && d.resultado in ['ALTERACAO', 'NAO_VERIFICADO']
+        && isNonEmptyStr(d.criado_em, 40)
+        && (!('observacao' in d) || isOptStr(d.observacao, 500));
+    }
+
+    function isValidViaturaOcorrencia(d) {
+      return d.keys().hasAll(['id', 'recebimento_id', 'unidade', 'item_id', 'descricao_original', 'criado_em', 'status'])
+        && d.keys().hasOnly([
+          'id', 'recebimento_id', 'unidade', 'item_id', 'descricao_original', 'criado_em',
+          'status', 'fechado_em', 'fechado_por', 'justificativa_fechamento',
+          'ultima_confirmacao_em', 'ultima_confirmacao_resultado', 'ultima_confirmacao_obs', 'acompanhamentos_count',
+          'fotos'
+        ])
+        && isValidDocId(d.id)
+        && isNonEmptyStr(d.recebimento_id, 80)
+        && isNonEmptyStr(d.unidade, 80)
+        && isNonEmptyStr(d.item_id, 80)
+        && isNonEmptyStr(d.descricao_original, 500)
+        && isNonEmptyStr(d.criado_em, 40)
+        && d.status in ['ABERTA', 'APROVADA', 'REJEITADA', 'RESOLVIDA'];
+    }
+
+    function isValidViaturaAcomp(d) {
+      return d.keys().hasAll(['id', 'recebimento_id', 'ocorrencia_id', 'resultado', 'criado_em'])
+        && d.keys().hasOnly(['id', 'recebimento_id', 'ocorrencia_id', 'resultado', 'observacao', 'criado_em'])
+        && isValidDocId(d.id)
+        && isNonEmptyStr(d.recebimento_id, 80)
+        && isNonEmptyStr(d.ocorrencia_id, 80)
+        && d.resultado in ['PERMANECE', 'MUDOU', 'SOLUCAO_INFORMADA']
+        && isNonEmptyStr(d.criado_em, 40)
+        && (!('observacao' in d) || isOptStr(d.observacao, 500));
+    }
+
+    function isValidGeral(d) {
+      return d.keys().hasAll(['id', 'unidade', 'modalidade', 'recebimento_id', 'criado_em', 'texto_atual', 'status'])
+        && d.keys().hasOnly([
+          'id', 'unidade', 'modalidade', 'recebimento_id', 'criado_em',
+          'militar_id', 'militar_nome', 'ala_id', 'ala_nome', 'texto_atual',
+          'status', 'atualizado_em', 'fechado_em', 'decisao', 'versao_aprovada'
+        ])
+        && isValidDocId(d.id)
+        && isNonEmptyStr(d.unidade, 80)
+        && d.modalidade in ['MATERIAIS', 'VIATURA']
+        && isNonEmptyStr(d.recebimento_id, 80)
+        && isNonEmptyStr(d.criado_em, 40)
+        && isNonEmptyStr(d.texto_atual, 1000)
+        && (!('decisao' in d) || isOptStr(d.decisao, 1000))
+        && d.status in ['PENDENTE', 'APROVADA', 'REJEITADA', 'RESOLVIDA', 'ENCERRADA'];
+    }
+
+    function isValidGeralHist(d) {
+      return d.keys().hasAll(['id', 'ocorrencia_id', 'acao', 'criado_em'])
+        && d.keys().hasOnly([
+          'id', 'ocorrencia_id', 'recebimento_id', 'acao', 'texto_anterior', 'texto_novo',
+          'militar_id', 'militar_nome', 'ala_id', 'ala_nome', 'criado_em'
+        ])
+        && isValidDocId(d.id)
+        && isNonEmptyStr(d.ocorrencia_id, 80)
+        && isNonEmptyStr(d.acao, 40)
+        && (!('texto_anterior' in d) || isOptStr(d.texto_anterior, 1000))
+        && (!('texto_novo' in d) || isOptStr(d.texto_novo, 1000))
+        && isNonEmptyStr(d.criado_em, 40);
+    }
+
+    function isValidAcautelamento(d) {
+      return d.keys().hasAll(['id', 'unidade', 'item_id', 'descricao', 'militar_id', 'militar_nome', 'criado_em', 'status'])
+        && d.keys().hasOnly([
+          'id', 'chave', 'unidade', 'item_id', 'descricao',
+          'militar_id', 'militar_nome', 'ala_id', 'ala_nome', 'criado_em',
+          'status', 'devolvido_em', 'devolvido_por'
+        ])
+        && isValidDocId(d.id)
+        && isNonEmptyStr(d.unidade, 80)
+        && isNonEmptyStr(d.item_id, 80)
+        && isNonEmptyStr(d.descricao, 500)
+        && isNonEmptyStr(d.militar_id, 80)
+        && isNonEmptyStr(d.militar_nome, 160)
+        && isNonEmptyStr(d.criado_em, 40)
+        && d.status in ['ATIVO', 'DEVOLVIDO'];
+    }
+
+    function isValidLacre(d) {
+      return d.keys().hasAll(['id', 'unidade', 'conjunto_id', 'numero', 'criado_em', 'status'])
+        && d.keys().hasOnly([
+          'id', 'unidade', 'conjunto_id', 'numero', 'militar_id', 'militar_nome',
+          'criado_em', 'status', 'substituido_em'
+        ])
+        && isValidDocId(d.id)
+        && isNonEmptyStr(d.unidade, 80)
+        && isNonEmptyStr(d.conjunto_id, 80)
+        && isNonEmptyStr(d.numero, 80)
+        && isNonEmptyStr(d.criado_em, 40)
+        && d.status in ['ATIVO', 'SUBSTITUIDO', 'REMOVIDO'];
+    }
+
+    function isValidSituacao(d) {
+      return d.keys().hasAll(['unidade', 'situacao', 'atualizado_em'])
+        && d.keys().hasOnly(['unidade', 'situacao', 'motivo', 'atualizado_em'])
+        && isValidDocId(d.unidade)
+        && d.situacao in ['OPERACAO', 'INDISPONIVEL']
+        && (!('motivo' in d) || isOptStr(d.motivo, 500))
+        && isNonEmptyStr(d.atualizado_em, 40);
+    }
+
+    function isValidLoteMov(d) {
+      return d.keys().hasAll(['id', 'origem', 'destino', 'militar_id', 'motivo', 'criado_em', 'status'])
+        && d.keys().hasOnly(['id', 'chave', 'origem', 'destino', 'ids', 'militar_id', 'militar_nome', 'ala_id', 'ala_nome', 'motivo', 'criado_em', 'status'])
+        && isValidDocId(d.id)
+        && isNonEmptyStr(d.origem, 80)
+        && isNonEmptyStr(d.destino, 80)
+        && d.origem != d.destino
+        && isNonEmptyStr(d.militar_id, 80)
+        && isNonEmptyStr(d.motivo, 300)
+        && isNonEmptyStr(d.criado_em, 40)
+        && d.status == 'CONCLUIDA';
+    }
+
+    function isValidItemMov(d) {
+      return d.keys().hasAll(['id', 'lote_id', 'item_id', 'unidade_mapa', 'origem', 'destino', 'nome', 'criado_em'])
+        && d.keys().hasOnly(['id', 'lote_id', 'item_id', 'unidade_mapa', 'origem', 'destino', 'nome', 'grupo_original', 'quantidade', 'criado_em'])
+        && isValidDocId(d.id)
+        && isNonEmptyStr(d.lote_id, 80)
+        && isNonEmptyStr(d.item_id, 80)
+        && isNonEmptyStr(d.unidade_mapa, 80)
+        && isNonEmptyStr(d.origem, 80)
+        && isNonEmptyStr(d.destino, 80)
+        && isNonEmptyStr(d.nome, 200)
+        && isNonEmptyStr(d.criado_em, 40);
+    }
+
+    function isValidHistSit(d) {
+      return d.keys().hasAll(['id', 'unidade', 'situacao_nova', 'criado_em', 'status'])
+        && d.keys().hasOnly(['id', 'chave', 'unidade', 'situacao_anterior', 'situacao_nova', 'motivo', 'militar_id', 'militar_nome', 'ala_id', 'ala_nome', 'criado_em', 'status'])
+        && isValidDocId(d.id)
+        && isNonEmptyStr(d.unidade, 80)
+        && d.situacao_nova in ['OPERACAO', 'INDISPONIVEL']
+        && isNonEmptyStr(d.criado_em, 40)
+        && d.status == 'CONCLUIDA';
+    }
+
+    function isValidAudit(d) {
+      return d.keys().hasAll(['id', 'evento', 'entidade', 'entidade_id', 'responsavel', 'momento'])
+        && d.keys().hasOnly(['id', 'evento', 'entidade', 'entidade_id', 'responsavel', 'momento', 'detalhes'])
+        && isValidDocId(d.id)
+        && isNonEmptyStr(d.evento, 120)
+        && isNonEmptyStr(d.entidade, 80)
+        && isNonEmptyStr(d.entidade_id, 120)
+        && isNonEmptyStr(d.responsavel, 160)
+        && isNonEmptyStr(d.momento, 40);
+    }
+
+    function isValidViaturaManutencao(d) {
+      return d.keys().hasAll(['unidade', 'itens', 'atualizado_em'])
+        && d.keys().hasOnly(['unidade', 'ultimo_hodometro', 'ultimo_hodometro_em', 'ultimo_hodometro_por', 'itens', 'atualizado_em'])
+        && isValidDocId(d.unidade)
+        && d.itens is map
+        && isNonEmptyStr(d.atualizado_em, 40)
+        && (!('ultimo_hodometro' in d) || d.ultimo_hodometro == null || (d.ultimo_hodometro is int && d.ultimo_hodometro >= 0 && d.ultimo_hodometro <= 9999999));
+    }
+
+    // 3. Fully Public Read & Validated Operator Rules (No login / isSignedIn required for operators)
+    match /test/connection {
+      allow get: if true;
+      allow write: if isAdmin();
+    }
+
+    match /public_meta/{docId} {
+      allow get, list: if true;
+      allow write: if isAdmin() && isValidDocId(docId);
+    }
+
+    match /admin_directory/{email} {
+      allow get: if isSignedIn() && isValidEmailId(email) && (isAdmin() || request.auth.token.email.lower() == email.lower());
+      allow list: if isAdmin();
+      allow write: if isAdmin() && isValidEmailId(email);
+    }
+
+    match /migration_status/{docId} {
+      allow get, list: if true;
+      allow write: if isAdmin() && isValidDocId(docId);
+    }
+
+    match /raw_import/{rawId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /config/{chave} {
+      allow read, write: if isAdmin();
+    }
+
+    match /unidades/{unidadeId} {
+      allow get, list: if true;
+      allow write: if isAdmin() && isValidDocId(unidadeId);
+    }
+
+    match /militares/{militarId} {
+      allow get, list: if true;
+      allow write: if isAdmin() && isValidDocId(militarId);
+    }
+
+    match /alas/{alaId} {
+      allow get, list: if true;
+      allow write: if isAdmin() && isValidDocId(alaId);
+    }
+
+    match /versoes/{versaoId} {
+      allow get, list: if true;
+      allow write: if isAdmin() && isValidDocId(versaoId);
+    }
+
+    match /versoes_viatura/{versaoId} {
+      allow get, list: if true;
+      allow write: if isAdmin() && isValidDocId(versaoId);
+    }
+
+    match /recebimentos/{recebimentoId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isValidDocId(recebimentoId) && isValidRecebimento(incoming()));
+      allow update: if isAdmin() || (existing().status == 'PROCESSANDO' && incoming().status == 'ENVIADO' && incoming().diff(existing()).affectedKeys().hasOnly(['status']) && isValidRecebimento(incoming()));
+      allow delete: if isAdmin();
+    }
+
+    match /alteracoes/{alteracaoId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isValidDocId(alteracaoId) && isValidAlteracao(incoming()) && incoming().status == 'PENDENTE');
+      allow update: if isAdmin() || (
+        isValidAlteracao(incoming())
+        && existing().status == 'PENDENTE'
+        && incoming().id == existing().id
+        && incoming().recebimento_id == existing().recebimento_id
+        && incoming().unidade == existing().unidade
+        && incoming().item_id == existing().item_id
+        && incoming().criado_em == existing().criado_em
+        && incoming().status in ['PENDENTE', 'RESOLVIDA']
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'ultima_verificacao_em', 'ultimo_resultado',
+          'ultima_quantidade', 'ultima_observacao', 'verificacoes_count'
+        ])
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /verificacoes/{verificacaoId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isValidDocId(verificacaoId) && isValidVerificacao(incoming()));
+      allow update, delete: if isAdmin();
+    }
+
+    match /anexos/{anexoId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isValidDocId(anexoId) && isValidAnexo(incoming()));
+      allow update, delete: if isAdmin();
+    }
+
+    match /viatura_recebimentos/{recebimentoId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isValidDocId(recebimentoId) && isValidRecebimento(incoming()));
+      allow update: if isAdmin() || (existing().status == 'PROCESSANDO' && incoming().status == 'ENVIADO' && incoming().diff(existing()).affectedKeys().hasOnly(['status']) && isValidRecebimento(incoming()));
+      allow delete: if isAdmin();
+    }
+
+    match /viatura_respostas/{respostaId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isValidDocId(respostaId) && isValidViaturaResposta(incoming()));
+      allow update, delete: if isAdmin();
+    }
+
+    match /viatura_ocorrencias/{ocorrenciaId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isValidDocId(ocorrenciaId) && isValidViaturaOcorrencia(incoming()) && incoming().status == 'ABERTA');
+      allow update: if isAdmin() || (
+        isValidViaturaOcorrencia(incoming())
+        && existing().status == 'ABERTA'
+        && incoming().id == existing().id
+        && incoming().recebimento_id == existing().recebimento_id
+        && incoming().unidade == existing().unidade
+        && incoming().item_id == existing().item_id
+        && incoming().criado_em == existing().criado_em
+        && incoming().status in ['ABERTA', 'RESOLVIDA']
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'fechado_em', 'fechado_por', 'justificativa_fechamento',
+          'ultima_confirmacao_em', 'ultima_confirmacao_resultado', 'ultima_confirmacao_obs', 'acompanhamentos_count'
+        ])
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /viatura_acompanhamentos/{acompId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isValidDocId(acompId) && isValidViaturaAcomp(incoming()));
+      allow update, delete: if isAdmin();
+    }
+
+    match /viatura_anexos/{anexoId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isValidDocId(anexoId) && isValidAnexo(incoming()));
+      allow update, delete: if isAdmin();
+    }
+
+    match /viatura_manutencao/{unidadeId} {
+      allow get, list: if true;
+      allow write: if isAdmin() && isValidDocId(unidadeId) && isValidViaturaManutencao(incoming());
+    }
+
+    match /gerais/{geralId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isValidDocId(geralId) && isValidGeral(incoming()) && incoming().status == 'PENDENTE');
+      allow update: if isAdmin() || (
+        isValidGeral(incoming())
+        && existing().status == 'PENDENTE'
+        && incoming().id == existing().id
+        && incoming().unidade == existing().unidade
+        && incoming().modalidade == existing().modalidade
+        && incoming().status in ['PENDENTE', 'RESOLVIDA']
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'texto_atual', 'status', 'atualizado_em', 'fechado_em', 'decisao'
+        ])
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /gerais_historico/{histId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isValidDocId(histId) && isValidGeralHist(incoming()));
+      allow update, delete: if isAdmin();
+    }
+
+    match /acautelamentos/{cautelaId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isValidDocId(cautelaId) && isValidAcautelamento(incoming()) && incoming().status == 'ATIVO');
+      allow update: if isAdmin() || (
+        isValidAcautelamento(incoming())
+        && existing().status == 'ATIVO'
+        && incoming().status == 'DEVOLVIDO'
+        && incoming().id == existing().id
+        && incoming().unidade == existing().unidade
+        && incoming().item_id == existing().item_id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'devolvido_em', 'devolvido_por'])
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /lacres/{lacreId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isValidDocId(lacreId) && isValidLacre(incoming()) && incoming().status == 'ATIVO');
+      allow update: if isAdmin() || (
+        isValidLacre(incoming())
+        && existing().status == 'ATIVO'
+        && incoming().status in ['SUBSTITUIDO', 'REMOVIDO']
+        && incoming().id == existing().id
+        && incoming().unidade == existing().unidade
+        && incoming().conjunto_id == existing().conjunto_id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'substituido_em'])
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /situacoes_unidades/{unidadeId} {
+      allow get, list: if true;
+      allow write: if isAdmin() || (isP058Enabled() && isValidDocId(unidadeId) && isValidSituacao(incoming()));
+    }
+
+    match /movimentacoes_lotes/{loteId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isP058Enabled() && isValidDocId(loteId) && isValidLoteMov(incoming()));
+      allow update, delete: if isAdmin();
+    }
+
+    match /movimentacoes_itens/{itemMovId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isP058Enabled() && isValidDocId(itemMovId) && isValidItemMov(incoming()));
+      allow update, delete: if isAdmin();
+    }
+
+    match /hist_situacoes/{histSitId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || (isP058Enabled() && isValidDocId(histSitId) && isValidHistSit(incoming()));
+      allow update, delete: if isAdmin();
+    }
+
+    match /transferencias/{transfId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /pend_movimentacoes/{pendMovId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /links/{linkId} {
+      allow get, list: if true;
+      allow write: if isAdmin() && isValidDocId(linkId);
+    }
+
+    match /links_arquivos/{linkId} {
+      allow get, list: if true;
+      allow write: if isAdmin() && isValidDocId(linkId);
+    }
+
+    match /fotos_oficiais/{fotoId} {
+      allow get, list: if true;
+      allow write: if isAdmin() && isValidDocId(fotoId);
+    }
+
+    match /limpeza/{limpezaId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /pendencias_iniciais/{regId} {
+      allow get, list: if true;
+      allow write: if isAdmin() && isValidDocId(regId);
+    }
+
+    match /auditoria/{eventoId} {
+      allow read, write: if isAdmin();
+      allow create: if isValidDocId(eventoId) && isValidAudit(incoming());
+    }
+  }
+}

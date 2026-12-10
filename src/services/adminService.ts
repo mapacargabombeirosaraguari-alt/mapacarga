@@ -1,0 +1,2696 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  diaCivilBrt,
+  gerarUid,
+  itemAtivo,
+  p057DepoisMarco,
+  sha256Hex,
+  VIATURA_ITENS_PADRAO,
+} from '../lib/formatters';
+import type {
+  AcautelamentoRecord,
+  AdminDirectoryEntry,
+  AlaRecord,
+  AlteracaoMaterialRecord,
+  AnexoRecord,
+  AuditoriaRecord,
+  DocumentoLinkRecord,
+  FotoOficialRecord,
+  GeralRecord,
+  HistSituacaoRecord,
+  ItemMovRecord,
+  LoteMovRecord,
+  ManutencaoItemConfig,
+  ManutencaoItemKey,
+  MaterialItem,
+  MilitarRecord,
+  PublicOptionsCache,
+  RecebimentoRecord,
+  SituacaoUnidadeRecord,
+  TransferenciaRecord,
+  UnidadeCategoria,
+  UnidadeRecord,
+  VerificacaoMaterialRecord,
+  VersaoMapaRecord,
+  ViaturaAcompRecord,
+  ViaturaCheckItem,
+  ViaturaManutencaoRecord,
+  ViaturaOcorrenciaRecord,
+} from '../types/domain';
+import { BUILTIN_LINKS_PADRAO, carregarOpcoesPublicas } from './publicService';
+
+export const BOOT_ADMIN_EMAIL = 'mapacargabombeirosaraguari@gmail.com';
+
+async function getAdminAuth(): Promise<{ email: string; token: string }> {
+  const user = auth.currentUser;
+  if (!user || user.isAnonymous || !user.email) {
+    throw new Error('Faça login administrativo com e-mail verificado.');
+  }
+  const email = user.email.trim().toLowerCase();
+  const isBoot = email === BOOT_ADMIN_EMAIL;
+  if (!user.emailVerified && !isBoot) {
+    throw new Error(
+      'Seu e-mail ainda não foi verificado. Clique no link de confirmação enviado para sua caixa de entrada e clique em "Já verifiquei meu e-mail".'
+    );
+  }
+  const token = await user.getIdToken();
+  return { email, token };
+}
+
+export async function verificarPermissaoAdminAtual(): Promise<{
+  isAdmin: boolean;
+  email: string | null;
+  emailVerified: boolean;
+  motivo?: string;
+}> {
+  const user = auth.currentUser;
+  if (!user || user.isAnonymous || !user.email) {
+    return { isAdmin: false, email: null, emailVerified: false };
+  }
+  const email = user.email.trim().toLowerCase();
+  const isBoot = email === BOOT_ADMIN_EMAIL;
+  if (isBoot) {
+    return { isAdmin: true, email, emailVerified: true };
+  }
+  if (!user.emailVerified) {
+    return {
+      isAdmin: false,
+      email,
+      emailVerified: false,
+      motivo: 'E-mail aguardando verificação.',
+    };
+  }
+  try {
+    const snap = await getDoc(doc(db, 'admin_directory', email));
+    if (snap.exists() && (snap.data() as AdminDirectoryEntry).active === true) {
+      return { isAdmin: true, email, emailVerified: true };
+    }
+    return {
+      isAdmin: false,
+      email,
+      emailVerified: true,
+      motivo: 'E-mail não cadastrado ou inativo no diretório administrativo.',
+    };
+  } catch (err) {
+    return {
+      isAdmin: false,
+      email,
+      emailVerified: true,
+      motivo: err instanceof Error ? err.message : 'Sem permissão administrativa.',
+    };
+  }
+}
+
+async function fetchBackendAdmin<T>(url: string, options?: RequestInit): Promise<T> {
+  const { token } = await getAdminAuth();
+  const res = await fetch(url, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(options?.headers || {}),
+    },
+  });
+  const json = (await res.json()) as { ok: boolean; data?: T; message?: string };
+  if (!res.ok || !json.ok) {
+    throw new Error(json.message || 'Erro ao comunicar com o servidor administrativo.');
+  }
+  return json.data as T;
+}
+
+export async function sincronizarOpcoesPublicas(): Promise<PublicOptionsCache> {
+  const [unidadesSnap, militaresSnap, alasSnap, p058OcultarSnap, p057Snap] = await Promise.all([
+    getDocs(collection(db, 'unidades')),
+    getDocs(collection(db, 'militares')),
+    getDocs(collection(db, 'alas')),
+    getDoc(doc(db, 'config', 'P058_OCULTAR')),
+    getDoc(doc(db, 'config', 'P057_INICIO_HISTORICO_ISO')),
+  ]);
+
+  const unidades = unidadesSnap.docs
+    .map((d) => d.data() as UnidadeRecord)
+    .sort((a, b) => Number(a.ordem || 999) - Number(b.ordem || 999));
+
+  const militares = militaresSnap.docs
+    .map((d) => d.data() as MilitarRecord)
+    .filter((m) => m.ativo === 'SIM')
+    .sort((a, b) => Number(a.posicao || 9999) - Number(b.posicao || 9999))
+    .map((m) => ({ id: m.id, nome: m.nome }));
+
+  const alas = alasSnap.docs
+    .map((d) => d.data() as AlaRecord)
+    .filter((a) => a.ativo === 'SIM')
+    .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
+    .map((a) => ({ id: a.id, nome: a.nome }));
+
+  const p058Oculto =
+    p058OcultarSnap.exists() && String(p058OcultarSnap.data()?.valor || '').toUpperCase() === 'SIM';
+  const p058Enabled = !p058Oculto;
+  const p057Marco = p057Snap.exists() ? String(p057Snap.data()?.valor || '') : '';
+
+  const cache: PublicOptionsCache = {
+    unidades,
+    militares,
+    alas,
+    p058Enabled,
+    p058Oculto,
+    p057Marco,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await setDoc(doc(db, 'public_meta', 'options'), cache);
+  return cache;
+}
+
+async function lerTodasVersoesUnidade(colecao: 'versoes' | 'versoes_viatura', unidade: string) {
+  const snap = await getDocs(query(collection(db, colecao), where('unidade', '==', unidade), limit(300)));
+  const arr = snap.docs.map((d) => d.data() as VersaoMapaRecord);
+  arr.sort((a, b) => Number(a.numero) - Number(b.numero) || String(a.criado_em).localeCompare(String(b.criado_em)));
+  return arr;
+}
+
+async function lerUltimaVersao(colecao: 'versoes' | 'versoes_viatura', unidade: string) {
+  const arr = await lerTodasVersoesUnidade(colecao, unidade);
+  if (!arr.length) throw new Error(`Ainda não existe mapa para ${unidade}.`);
+  return arr[arr.length - 1];
+}
+
+function validarTextoAdmin(value: unknown, max: number, required: boolean, campo = 'campo'): string {
+  const s = String(value ?? '').trim();
+  if (required && !s) throw new Error(`Preencha o campo obrigatório: ${campo}.`);
+  if (s.length > max) throw new Error(`Texto excede o máximo (${max} caracteres) em ${campo}.`);
+  return s;
+}
+
+function validarVinculosMateriais(itens: MaterialItem[]) {
+  const byId = new Map(itens.map((x) => [x.id, x]));
+  for (const x of itens) {
+    if (!x.conjuntoId) continue;
+    const pai = byId.get(x.conjuntoId);
+    if (!pai || pai.ehConjunto !== true || !itemAtivo(pai)) {
+      throw new Error('Conjunto pai inexistente ou inativo.');
+    }
+    if (x.id === pai.id || pai.conjuntoId) {
+      throw new Error('Não é permitido conjunto dentro de conjunto.');
+    }
+    if (x.grupo !== pai.grupo) {
+      throw new Error('Material e conjunto devem permanecer no mesmo compartimento.');
+    }
+  }
+}
+
+// ============================================================
+// 1. IMPORTAÇÃO OFICIAL & BACKUP ANUAL (Servidor autenticado)
+// ============================================================
+
+export interface ImportPreviewResult {
+  alreadyImported: boolean;
+  migrationStatus?: { imported_at: string; imported_by: string; total_records: number };
+  summary: {
+    totalSheets: number;
+    totalDataRows: number;
+    totalFirestoreDocs: number;
+    collections: Record<string, number>;
+    warnings: string[];
+  };
+  sheets: {
+    file: string;
+    sheetName: string;
+    rowCount: number;
+    declaredCount: number;
+    sha256: string;
+  }[];
+}
+
+export async function obterPreviaImportacaoAdmin(): Promise<ImportPreviewResult> {
+  return fetchBackendAdmin<ImportPreviewResult>('/api/admin/import-preview');
+}
+
+export async function executarImportacaoOficialAdmin(force = false) {
+  return fetchBackendAdmin<{
+    alreadyImported: boolean;
+    summary?: ImportPreviewResult['summary'];
+    importedAt?: string;
+  }>('/api/admin/import-legacy', {
+    method: 'POST',
+    body: JSON.stringify({ force }),
+  });
+}
+
+export async function baixarBackupCompletoAdmin(): Promise<{
+  exportedAt: string;
+  sha256: string;
+  counts: Record<string, number>;
+  backup: unknown;
+}> {
+  return fetchBackendAdmin('/api/admin/backup-export');
+}
+
+// ============================================================
+// 2. PAINEL DE PENDÊNCIAS (MATERIAIS, VIATURAS E GERAIS)
+// ============================================================
+
+export const MANUTENCAO_ITENS_META: Record<
+  ManutencaoItemKey,
+  { titulo: string; limiteKmPadrao: number; limiteDiasPadrao: number; avisoKmPadrao: number; avisoDiasPadrao: number }
+> = {
+  OLEO: {
+    titulo: 'Troca de óleo do motor',
+    limiteKmPadrao: 10000,
+    limiteDiasPadrao: 180,
+    avisoKmPadrao: 1000,
+    avisoDiasPadrao: 15,
+  },
+  ARREFECIMENTO: {
+    titulo: 'Fluido de arrefecimento',
+    limiteKmPadrao: 30000,
+    limiteDiasPadrao: 365,
+    avisoKmPadrao: 2000,
+    avisoDiasPadrao: 20,
+  },
+  BATERIA: {
+    titulo: 'Troca de bateria',
+    limiteKmPadrao: 0,
+    limiteDiasPadrao: 730,
+    avisoKmPadrao: 0,
+    avisoDiasPadrao: 30,
+  },
+};
+
+export interface AlertaManutencaoAdmin {
+  unidade: string;
+  unidadeNome: string;
+  item: ManutencaoItemKey;
+  tituloItem: string;
+  status: 'VENCIDO' | 'PROXIMO';
+  motivo: string;
+  hodometroAtual: number | null;
+  kmRestantes: number | null;
+  diasRestantes: number | null;
+}
+
+export interface ManutencaoItemStatus {
+  item: ManutencaoItemKey;
+  titulo: string;
+  config: ManutencaoItemConfig;
+  status: 'OK' | 'PROXIMO' | 'VENCIDO' | 'SEM_CONFIG';
+  motivo: string;
+  kmRodados: number | null;
+  kmRestantes: number | null;
+  diasPassados: number | null;
+  diasRestantes: number | null;
+}
+
+export interface ViaturaManutencaoResumo {
+  unidade: UnidadeRecord;
+  ultimoHodometro: number | null;
+  ultimoHodometroEm: string;
+  ultimoHodometroPor: string;
+  atualizadoEm: string;
+  itens: Record<ManutencaoItemKey, ManutencaoItemStatus>;
+}
+
+function avaliarItemManutencao(
+  key: ManutencaoItemKey,
+  cfg: ManutencaoItemConfig | undefined,
+  hodometroAtual: number | null
+): ManutencaoItemStatus {
+  const meta = MANUTENCAO_ITENS_META[key];
+  const conf: ManutencaoItemConfig = {
+    ultima_data: cfg?.ultima_data || '',
+    ultimo_km: cfg?.ultimo_km ?? null,
+    limite_km: cfg?.limite_km ?? null,
+    limite_dias: cfg?.limite_dias ?? null,
+    aviso_antes_km: cfg?.aviso_antes_km ?? null,
+    aviso_antes_dias: cfg?.aviso_antes_dias ?? null,
+    observacao: cfg?.observacao || '',
+  };
+
+  let kmRodados: number | null = null;
+  let kmRestantes: number | null = null;
+  let diasPassados: number | null = null;
+  let diasRestantes: number | null = null;
+
+  let statusKm: 'OK' | 'PROXIMO' | 'VENCIDO' | null = null;
+  let statusDias: 'OK' | 'PROXIMO' | 'VENCIDO' | null = null;
+  const motivos: string[] = [];
+
+  if (
+    typeof conf.ultimo_km === 'number' &&
+    typeof conf.limite_km === 'number' &&
+    conf.limite_km > 0 &&
+    hodometroAtual !== null
+  ) {
+    kmRodados = Math.max(0, hodometroAtual - conf.ultimo_km);
+    kmRestantes = conf.limite_km - kmRodados;
+    const avisoKm =
+      typeof conf.aviso_antes_km === 'number' && conf.aviso_antes_km >= 0
+        ? conf.aviso_antes_km
+        : Math.round(conf.limite_km * 0.1);
+    if (kmRestantes <= 0) {
+      statusKm = 'VENCIDO';
+      motivos.push(
+        kmRestantes === 0
+          ? `Atingiu o limite de ${conf.limite_km.toLocaleString('pt-BR')} km`
+          : `Excedeu ${Math.abs(kmRestantes).toLocaleString('pt-BR')} km do limite`
+      );
+    } else if (kmRestantes <= avisoKm) {
+      statusKm = 'PROXIMO';
+      motivos.push(`Faltam ${kmRestantes.toLocaleString('pt-BR')} km`);
+    } else {
+      statusKm = 'OK';
+    }
+  }
+
+  if (
+    conf.ultima_data &&
+    /^\d{4}-\d{2}-\d{2}$/.test(conf.ultima_data) &&
+    typeof conf.limite_dias === 'number' &&
+    conf.limite_dias > 0
+  ) {
+    const baseMs = Date.parse(`${conf.ultima_data}T12:00:00Z`);
+    if (Number.isFinite(baseMs)) {
+      diasPassados = Math.max(0, Math.floor((Date.now() - baseMs) / 86400000));
+      diasRestantes = conf.limite_dias - diasPassados;
+      const avisoDias =
+        typeof conf.aviso_antes_dias === 'number' && conf.aviso_antes_dias >= 0
+          ? conf.aviso_antes_dias
+          : Math.max(7, Math.round(conf.limite_dias * 0.1));
+      if (diasRestantes <= 0) {
+        statusDias = 'VENCIDO';
+        motivos.push(
+          diasRestantes === 0
+            ? `Vence hoje (${conf.limite_dias} dias)`
+            : `Vencido há ${Math.abs(diasRestantes)} dia(s)`
+        );
+      } else if (diasRestantes <= avisoDias) {
+        statusDias = 'PROXIMO';
+        motivos.push(`Faltam ${diasRestantes} dia(s)`);
+      } else {
+        statusDias = 'OK';
+      }
+    }
+  }
+
+  let status: ManutencaoItemStatus['status'] = 'SEM_CONFIG';
+  if (statusKm === 'VENCIDO' || statusDias === 'VENCIDO') {
+    status = 'VENCIDO';
+  } else if (statusKm === 'PROXIMO' || statusDias === 'PROXIMO') {
+    status = 'PROXIMO';
+  } else if (statusKm === 'OK' || statusDias === 'OK' || conf.ultima_data || typeof conf.ultimo_km === 'number') {
+    status = 'OK';
+  }
+
+  return {
+    item: key,
+    titulo: meta.titulo,
+    config: conf,
+    status,
+    motivo: motivos.join(' • ') || (status === 'OK' ? 'Em dia' : 'Não configurado'),
+    kmRodados,
+    kmRestantes,
+    diasPassados,
+    diasRestantes,
+  };
+}
+
+export interface PainelPendenciasAdmin {
+  pendentesMateriais: {
+    id: string;
+    unidade: string;
+    unidadeNome: string;
+    itemId: string;
+    itemNome: string;
+    quantidadeOficial: number | null;
+    tipo: 'QUANTIDADE' | 'CONDICAO';
+    quantidade: string;
+    quantidadeRecente: string;
+    descricao: string;
+    descricaoRecente: string;
+    origin: string;
+    criadoEm: string;
+    atualizadoEm: string;
+    verificacoes: number;
+    fotos: { id: string; nome?: string; origem?: string }[];
+  }[];
+  pendentesViatura: {
+    id: string;
+    unidade: string;
+    viatura: string;
+    item: string;
+    descricao: string;
+    quando: string;
+    atualizadoEm: string;
+    versaoId: string;
+    observacaoAtual: string;
+    militar: string;
+    ala: string;
+    acompanhamentos: number;
+    ultimaConfirmacao: { resultado: string; observacao: string; quando: string } | null;
+    fotos: { id: string; origem?: string }[];
+  }[];
+  geraisPendentes: {
+    id: string;
+    unidade: string;
+    nomeUnidade: string;
+    modalidade: 'MATERIAIS' | 'VIATURA';
+    texto: string;
+    quando: string;
+    atualizadoEm: string;
+    militar: string;
+    ala: string;
+    status: string;
+  }[];
+  geraisOficiais: {
+    id: string;
+    unidade: string;
+    nomeUnidade: string;
+    modalidade: 'MATERIAIS' | 'VIATURA';
+    texto: string;
+    quando: string;
+    atualizadoEm: string;
+    militar: string;
+    ala: string;
+    status: string;
+  }[];
+  alertasManutencao: AlertaManutencaoAdmin[];
+  unidades: UnidadeRecord[];
+  versoes: Record<string, number>;
+  revisao: number;
+}
+
+export async function carregarPainelAdmin(): Promise<PainelPendenciasAdmin> {
+  await getAdminAuth();
+  try {
+    const [unidadesSnap, altPendSnap, ocoAbertasSnap, geraisAllSnap, manutSnap, vtrRecSnap] = await Promise.all([
+      getDocs(collection(db, 'unidades')),
+      getDocs(query(collection(db, 'alteracoes'), where('status', '==', 'PENDENTE'), limit(400))),
+      getDocs(query(collection(db, 'viatura_ocorrencias'), where('status', '==', 'ABERTA'), limit(400))),
+      getDocs(collection(db, 'gerais')),
+      getDocs(query(collection(db, 'viatura_manutencao'), limit(100))),
+      getDocs(query(collection(db, 'viatura_recebimentos'), where('status', '==', 'ENVIADO'), limit(500))),
+    ]);
+
+    const unidades = unidadesSnap.docs
+      .map((d) => d.data() as UnidadeRecord)
+      .sort((a, b) => Number(a.ordem || 999) - Number(b.ordem || 999));
+    const unidadeNome = Object.fromEntries(unidades.map((u) => [u.id, u.nome]));
+
+    const mapasMat: Record<string, VersaoMapaRecord> = {};
+    const mapasVtr: Record<string, VersaoMapaRecord> = {};
+
+    await Promise.all(
+      unidades
+        .filter((u) => u.ativo && !u.oculto)
+        .map(async (u) => {
+          if (u.materiais) {
+            try {
+              mapasMat[u.id] = await lerUltimaVersao('versoes', u.id);
+            } catch {
+              // skip unit without snapshot
+            }
+          }
+          if (u.viatura) {
+            try {
+              mapasVtr[u.id] = await lerUltimaVersao('versoes_viatura', u.id);
+            } catch {
+              // skip
+            }
+          }
+        })
+    );
+
+    const pendentesMateriais = altPendSnap.docs
+      .map((d) => d.data() as AlteracaoMaterialRecord)
+      .map((a) => {
+        const mapa = mapasMat[a.unidade_atual];
+        const ref = mapa
+          ? (mapa.itens as MaterialItem[]).find((i) => i.id === a.item_id)
+          : undefined;
+        const atualizadoEm = a.ultima_verificacao_em || a.criado_em;
+        const hasMudou = a.ultimo_resultado === 'MUDOU' && a.ultima_observacao;
+        return {
+          id: a.id,
+          unidade: a.unidade_atual,
+          unidadeNome: unidadeNome[a.unidade_atual] || a.unidade_atual,
+          itemId: a.item_id,
+          itemNome: ref ? ref.nome : a.item_id,
+          quantidadeOficial: ref ? ref.quantidade : null,
+          tipo: a.tipo,
+          quantidade: a.quantidade_encontrada,
+          quantidadeRecente:
+            hasMudou && a.ultima_quantidade ? a.ultima_quantidade : a.quantidade_encontrada,
+          descricao: a.descricao_original,
+          descricaoRecente: hasMudou ? String(a.ultima_observacao) : '',
+          origin: a.origem_ala,
+          criadoEm: a.criado_em,
+          atualizadoEm,
+          verificacoes: Number(a.verificacoes_count || 0),
+          fotos: (a.fotos || []).map((f) => ({ id: f.id, nome: f.nome, origem: f.origem })),
+        };
+      })
+      .sort((a, b) => b.criadoEm.localeCompare(a.criadoEm));
+
+    const ocos = ocoAbertasSnap.docs.map((d) => d.data() as ViaturaOcorrenciaRecord);
+    const recIds = [...new Set(ocos.map((o) => o.recebimento_id).filter(Boolean))];
+    const recMap: Record<string, RecebimentoRecord> = {};
+    for (let i = 0; i < recIds.length; i += 30) {
+      const chunk = recIds.slice(i, i + 30);
+      const snap = await getDocs(
+        query(collection(db, 'viatura_recebimentos'), where('id', 'in', chunk), limit(50))
+      );
+      snap.docs.forEach((d) => {
+        const r = d.data() as RecebimentoRecord;
+        recMap[r.id] = r;
+      });
+    }
+
+    const nomeVtrItem = Object.fromEntries(VIATURA_ITENS_PADRAO.map((i) => [i.id, i.nome]));
+    const pendentesViatura = ocos
+      .map((o) => {
+        const rec = recMap[o.recebimento_id];
+        const ver = mapasVtr[o.unidade];
+        const it = ver
+          ? (ver.itens as ViaturaCheckItem[]).find((x) => x.id === o.item_id)
+          : undefined;
+        const atualizadoEm = o.ultima_confirmacao_em || o.criado_em;
+        return {
+          id: o.id,
+          unidade: o.unidade,
+          viatura: unidadeNome[o.unidade] || o.unidade,
+          item: nomeVtrItem[o.item_id] || o.item_id,
+          descricao: o.descricao_original,
+          quando: o.criado_em,
+          atualizadoEm,
+          versaoId: ver?.id || '',
+          observacaoAtual: it?.observacaoOficial || '',
+          militar: rec?.militar_nome || '',
+          ala: rec?.ala_nome || '',
+          acompanhamentos: Number(o.acompanhamentos_count || 0),
+          ultimaConfirmacao: o.ultima_confirmacao_resultado
+            ? {
+                resultado: o.ultima_confirmacao_resultado,
+                observacao: o.ultima_confirmacao_obs || '',
+                quando: o.ultima_confirmacao_em || '',
+              }
+            : null,
+          fotos: (o.fotos || []).map((f) => ({ id: f.id, origem: f.origem })),
+        };
+      })
+      .sort((a, b) => b.quando.localeCompare(a.quando));
+
+    const geraisDocs = geraisAllSnap.docs.map((d) => d.data() as GeralRecord);
+    const convGeral = (g: GeralRecord) => ({
+      id: g.id,
+      unidade: g.unidade,
+      nomeUnidade: unidadeNome[g.unidade] || g.unidade,
+      modalidade: g.modalidade,
+      texto: g.texto_atual,
+      quando: g.criado_em,
+      atualizadoEm: g.atualizado_em,
+      militar: g.militar_nome,
+      ala: g.ala_nome,
+      status: g.status,
+    });
+
+    const geraisPendentes = geraisDocs
+      .filter((g) => g.status === 'PENDENTE')
+      .map(convGeral)
+      .sort((a, b) => b.quando.localeCompare(a.quando));
+    const geraisOficiais = geraisDocs
+      .filter((g) => g.status === 'APROVADA')
+      .map(convGeral)
+      .sort((a, b) => b.quando.localeCompare(a.quando));
+
+    const revisao = Object.values(mapasMat).reduce(
+      (acc, v) =>
+        acc +
+        (v.itens as MaterialItem[]).filter((x) => x.revisao === 'REVISAR' && itemAtivo(x)).length,
+      0
+    );
+
+    const versoes = Object.fromEntries(
+      Object.entries(mapasMat).map(([u, v]) => [u, Number(v.numero)])
+    );
+
+    const manutByUnit = new Map<string, ViaturaManutencaoRecord>();
+    manutSnap.docs.forEach((d) => {
+      const m = d.data() as ViaturaManutencaoRecord;
+      manutByUnit.set(m.unidade, m);
+    });
+    const ultKmMap = new Map<string, { km: number; quando: string }>();
+    manutByUnit.forEach((m, unId) => {
+      if (typeof m.ultimo_hodometro === 'number') {
+        ultKmMap.set(unId, { km: m.ultimo_hodometro, quando: m.ultimo_hodometro_em || m.atualizado_em });
+      }
+    });
+    vtrRecSnap.docs
+      .map((d) => d.data() as RecebimentoRecord)
+      .sort((a, b) => String(a.criado_em).localeCompare(String(b.criado_em)))
+      .forEach((r) => {
+        if (typeof r.hodometro === 'number' && Number.isFinite(r.hodometro)) {
+          const prev = ultKmMap.get(r.unidade);
+          if (!prev || String(r.criado_em) >= prev.quando || r.hodometro > prev.km) {
+            ultKmMap.set(r.unidade, { km: r.hodometro, quando: r.criado_em });
+          }
+        }
+      });
+
+    const alertasManutencao: AlertaManutencaoAdmin[] = [];
+    unidades
+      .filter((u) => u.viatura && u.ativo && !u.oculto)
+      .forEach((u) => {
+        const man = manutByUnit.get(u.id);
+        const kmAtual = ultKmMap.get(u.id)?.km ?? null;
+        (['OLEO', 'ARREFECIMENTO', 'BATERIA'] as const).forEach((key) => {
+          const av = avaliarItemManutencao(key, man?.itens?.[key], kmAtual);
+          if (av.status === 'VENCIDO' || av.status === 'PROXIMO') {
+            alertasManutencao.push({
+              unidade: u.id,
+              unidadeNome: u.nome,
+              item: key,
+              tituloItem: av.titulo,
+              status: av.status,
+              motivo: av.motivo,
+              hodometroAtual: kmAtual,
+              kmRestantes: av.kmRestantes,
+              diasRestantes: av.diasRestantes,
+            });
+          }
+        });
+      });
+    alertasManutencao.sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'VENCIDO' ? -1 : 1;
+      return a.unidadeNome.localeCompare(b.unidadeNome, 'pt-BR');
+    });
+
+    return {
+      pendentesMateriais,
+      pendentesViatura,
+      geraisPendentes,
+      geraisOficiais,
+      alertasManutencao,
+      unidades,
+      versoes,
+      revisao,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'admin_painel');
+  }
+}
+
+export async function aprovarAlteracaoMaterialAdmin(payload: {
+  id: string;
+  descricao: string;
+  quantidade?: number | string | null;
+  atualizadoEm: string;
+}): Promise<{ versao: string; numero: number }> {
+  const { email } = await getAdminAuth();
+  const descr = validarTextoAdmin(payload.descricao, 800, false, 'descrição oficial');
+  const altSnap = await getDoc(doc(db, 'alteracoes', payload.id));
+  if (!altSnap.exists()) throw new Error('Alteração não encontrada.');
+  const a = altSnap.data() as AlteracaoMaterialRecord;
+  if (a.status !== 'PENDENTE') throw new Error('Alteração já analisada.');
+  if (a.tipo === 'CONDICAO' && !descr) {
+    throw new Error('Para aprovar uma avaria, descreva a condição oficial visível no mapa.');
+  }
+
+  const verSnap = await getDocs(
+    query(collection(db, 'verificacoes'), where('alteracao_id', '==', a.id), limit(200))
+  );
+  const vers = verSnap.docs
+    .map((d) => d.data() as VerificacaoMaterialRecord)
+    .sort((x, y) => String(x.criado_em).localeCompare(String(y.criado_em)));
+  const atualizadoReal = vers.length ? vers[vers.length - 1].criado_em : a.criado_em;
+  if (String(payload.atualizadoEm) !== String(atualizadoReal)) {
+    throw new Error('A alteração recebeu uma nova verificação. Atualize o painel antes de aprovar.');
+  }
+
+  const versao = await lerUltimaVersao('versoes', a.unidade_atual);
+  const newItems: MaterialItem[] = JSON.parse(JSON.stringify(versao.itens));
+  const alvo = newItems.find((x) => x.id === a.item_id);
+  if (!alvo) throw new Error('O material não existe mais na versão atual.');
+
+  const antes = {
+    quantidade: alvo.quantidade,
+    condicao: alvo.condicao,
+    obs: alvo.observacaoOficial,
+  };
+
+  if (a.tipo === 'QUANTIDADE') {
+    const confMudou = vers.filter((v) => v.resultado === 'MUDOU');
+    const lastMudou = confMudou.length ? confMudou[confMudou.length - 1] : null;
+    let q: unknown = a.quantidade_encontrada;
+    if (lastMudou && lastMudou.quantidade_encontrada) q = lastMudou.quantidade_encontrada;
+    if (payload.quantidade !== null && payload.quantidade !== undefined && payload.quantidade !== '') {
+      q = payload.quantidade;
+    }
+    const n = Number(q);
+    if (!Number.isInteger(n) || n < 0 || n > 99999) {
+      throw new Error('Quantidade oficial inválida.');
+    }
+    alvo.quantidade = n;
+  } else if (a.tipo === 'CONDICAO') {
+    alvo.condicao = 'COM_ALTERACAO';
+  }
+  alvo.observacaoOficial = descr;
+
+  const agora = new Date().toISOString();
+  const verId = gerarUid('VER');
+  const novaVersao: VersaoMapaRecord = {
+    id: verId,
+    unidade: a.unidade_atual,
+    numero: Number(versao.numero) + 1,
+    criado_em: agora,
+    autor: email,
+    referencia_id: a.id,
+    itens: newItems,
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'versoes', verId), novaVersao);
+  batch.update(doc(db, 'alteracoes', a.id), {
+    status: 'APROVADA',
+    descricao_aprovada: descr,
+    analisado_em: agora,
+    versao_aprovada: verId,
+  });
+  const evtId = gerarUid('EVT');
+  batch.set(doc(db, 'auditoria', evtId), {
+    id: evtId,
+    evento: 'ALTERACAO_APROVADA',
+    entidade: 'ALTERACAO',
+    entidade_id: a.id,
+    responsavel: email,
+    momento: agora,
+    detalhes: {
+      unidadeOriginal: a.unidade,
+      unidadeAtual: a.unidade_atual,
+      versaoAnterior: versao.id,
+      versaoNova: verId,
+      antes,
+      depois: { quantidade: alvo.quantidade, condicao: alvo.condicao, obs: alvo.observacaoOficial },
+    },
+  });
+
+  await batch.commit();
+  return { versao: verId, numero: novaVersao.numero };
+}
+
+export async function rejeitarAlteracaoMaterialAdmin(payload: {
+  id: string;
+  justificativa: string;
+  atualizadoEm: string;
+}): Promise<void> {
+  const { email } = await getAdminAuth();
+  const justificativa = validarTextoAdmin(payload.justificativa, 800, true, 'justificativa');
+  const altSnap = await getDoc(doc(db, 'alteracoes', payload.id));
+  if (!altSnap.exists()) throw new Error('Alteração não encontrada.');
+  const a = altSnap.data() as AlteracaoMaterialRecord;
+  if (a.status !== 'PENDENTE') throw new Error('Alteração não está mais pendente.');
+
+  const atualizadoReal = a.ultima_verificacao_em || a.criado_em;
+  if (String(payload.atualizadoEm) !== String(atualizadoReal)) {
+    throw new Error('Alteração atualizada por outro militar. Recarregue antes de rejeitar.');
+  }
+
+  const agora = new Date().toISOString();
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'alteracoes', a.id), {
+    status: 'REJEITADA',
+    descricao_aprovada: justificativa,
+    analisado_em: agora,
+  });
+  const evtId = gerarUid('EVT');
+  batch.set(doc(db, 'auditoria', evtId), {
+    id: evtId,
+    evento: 'ALTERACAO_REJEITADA',
+    entidade: 'ALTERACAO',
+    entidade_id: a.id,
+    responsavel: email,
+    momento: agora,
+    detalhes: { motivo: justificativa, original: a.descricao_original },
+  });
+  await batch.commit();
+}
+
+export async function aprovarOcorrenciaViaturaAdmin(payload: {
+  id: string;
+  descricao: string;
+  atualizadoEm: string;
+  versaoId: string;
+  encerrarObservacao?: boolean;
+}): Promise<{ id: string; numero: number }> {
+  const { email } = await getAdminAuth();
+  const desc = validarTextoAdmin(payload.descricao, 500, false, 'observação oficial');
+  const oSnap = await getDoc(doc(db, 'viatura_ocorrencias', payload.id));
+  if (!oSnap.exists()) throw new Error('Ocorrência não encontrada.');
+  const o = oSnap.data() as ViaturaOcorrenciaRecord;
+  if (o.status !== 'ABERTA') throw new Error('Ocorrência já analisada.');
+
+  const atualizadoReal = o.ultima_confirmacao_em || o.criado_em;
+  if (String(payload.atualizadoEm) !== String(atualizadoReal)) {
+    throw new Error('Ocorrência recebeu novo acompanhamento. Atualize o painel.');
+  }
+
+  const versao = await lerUltimaVersao('versoes_viatura', o.unidade);
+  if (String(payload.versaoId) !== String(versao.id)) {
+    throw new Error('O mapa desta viatura foi atualizado. Recarregue antes de aprovar.');
+  }
+
+  const newItems: ViaturaCheckItem[] = JSON.parse(JSON.stringify(versao.itens));
+  const item = newItems.find((i) => i.id === o.item_id);
+  if (!item) throw new Error('Item da viatura não encontrado no mapa.');
+
+  const anterior = String(item.observacaoOficial || '');
+  const encerramento = desc === '';
+  if (encerramento && (!anterior.trim() || payload.encerrarObservacao !== true)) {
+    throw new Error(
+      !anterior.trim()
+        ? 'Este item não tem observação oficial para encerrar. Informe a condição encontrada ou rejeite o registro.'
+        : 'Confirme expressamente a retirada da observação oficial antes de aprovar.'
+    );
+  }
+  if (!encerramento && payload.encerrarObservacao === true) {
+    throw new Error('Pedido inconsistente: retirada de observação com texto não vazio.');
+  }
+
+  item.observacaoOficial = desc;
+  const agora = new Date().toISOString();
+  const vvId = gerarUid('VV');
+  const novaVersao: VersaoMapaRecord = {
+    id: vvId,
+    unidade: o.unidade,
+    numero: Number(versao.numero) + 1,
+    criado_em: agora,
+    autor: email,
+    referencia_id: o.id,
+    itens: newItems,
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'versoes_viatura', vvId), novaVersao);
+  batch.update(doc(db, 'viatura_ocorrencias', o.id), {
+    status: 'APROVADA',
+    fechado_em: agora,
+    fechado_por: email,
+    justificativa_fechamento: desc,
+  });
+  const evtId = gerarUid('EVT');
+  batch.set(doc(db, 'auditoria', evtId), {
+    id: evtId,
+    evento: encerramento ? 'VIATURA_OBSERVACAO_ENCERRADA' : 'VIATURA_ALTERACAO_APROVADA',
+    entidade: 'VIATURA',
+    entidade_id: o.id,
+    responsavel: email,
+    momento: agora,
+    detalhes: {
+      unidade: o.unidade,
+      item: o.item_id,
+      versaoAnterior: versao.id,
+      versaoNova: vvId,
+      antes: anterior,
+      depois: desc,
+    },
+  });
+  await batch.commit();
+  return { id: vvId, numero: novaVersao.numero };
+}
+
+export async function rejeitarOcorrenciaViaturaAdmin(payload: {
+  id: string;
+  justificativa: string;
+  atualizadoEm: string;
+}): Promise<void> {
+  const { email } = await getAdminAuth();
+  const justificativa = validarTextoAdmin(payload.justificativa, 500, true, 'justificativa');
+  const oSnap = await getDoc(doc(db, 'viatura_ocorrencias', payload.id));
+  if (!oSnap.exists()) throw new Error('Ocorrência não encontrada.');
+  const o = oSnap.data() as ViaturaOcorrenciaRecord;
+  if (o.status !== 'ABERTA') throw new Error('Ocorrência não está mais aberta.');
+  const atualizadoReal = o.ultima_confirmacao_em || o.criado_em;
+  if (String(payload.atualizadoEm) !== String(atualizadoReal)) {
+    throw new Error('Ocorrência atualizada. Recarregue antes de rejeitar.');
+  }
+
+  const agora = new Date().toISOString();
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'viatura_ocorrencias', o.id), {
+    status: 'REJEITADA',
+    fechado_em: agora,
+    fechado_por: email,
+    justificativa_fechamento: justificativa,
+  });
+  const evtId = gerarUid('EVT');
+  batch.set(doc(db, 'auditoria', evtId), {
+    id: evtId,
+    evento: 'VIATURA_ALTERACAO_REJEITADA',
+    entidade: 'VIATURA',
+    entidade_id: o.id,
+    responsavel: email,
+    momento: agora,
+    detalhes: { unidade: o.unidade, item: o.item_id, motivo: justificativa },
+  });
+  await batch.commit();
+}
+
+export async function decidirGeralAdmin(payload: {
+  id: string;
+  acao: 'APROVAR' | 'REJEITAR' | 'ENCERRAR';
+  observacao: string;
+  atualizadoEm: string;
+}): Promise<{ id: string; status: string; versao: number | null }> {
+  const { email } = await getAdminAuth();
+  if (!['APROVAR', 'REJEITAR', 'ENCERRAR'].includes(payload.acao)) {
+    throw new Error('Decisão geral inválida.');
+  }
+  const gSnap = await getDoc(doc(db, 'gerais', payload.id));
+  if (!gSnap.exists()) throw new Error('Ocorrência geral não encontrada.');
+  const g = gSnap.data() as GeralRecord;
+  if (String(g.atualizado_em) !== String(payload.atualizadoEm)) {
+    throw new Error('A ocorrência geral mudou. Atualize o painel.');
+  }
+  if (payload.acao === 'ENCERRAR' && g.status !== 'APROVADA') {
+    throw new Error('Apenas ocorrências oficiais podem ser encerradas nesta tela.');
+  }
+  if (payload.acao !== 'ENCERRAR' && g.status !== 'PENDENTE') {
+    throw new Error('Esta ocorrência já foi encerrada ou analisada.');
+  }
+
+  const texto = validarTextoAdmin(
+    payload.observacao,
+    1000,
+    payload.acao !== 'APROVAR',
+    'observação / justificativa'
+  );
+  const agora = new Date().toISOString();
+  const batch = writeBatch(db);
+
+  let versaoNovaId = '';
+  let versaoNovaNum: number | null = null;
+  if (payload.acao === 'APROVAR' || payload.acao === 'ENCERRAR') {
+    const col = g.modalidade === 'MATERIAIS' ? 'versoes' : 'versoes_viatura';
+    const antes = await lerUltimaVersao(col, g.unidade);
+    versaoNovaId = gerarUid(g.modalidade === 'MATERIAIS' ? 'VER' : 'VV');
+    versaoNovaNum = Number(antes.numero) + 1;
+    batch.set(doc(db, col, versaoNovaId), {
+      id: versaoNovaId,
+      unidade: g.unidade,
+      numero: versaoNovaNum,
+      criado_em: agora,
+      autor: email,
+      referencia_id: g.id,
+      itens: antes.itens,
+    });
+  }
+
+  const novoStatus =
+    payload.acao === 'APROVAR' ? 'APROVADA' : payload.acao === 'REJEITAR' ? 'REJEITADA' : 'ENCERRADA';
+
+  batch.update(doc(db, 'gerais', g.id), {
+    status: novoStatus,
+    texto_atual: payload.acao === 'APROVAR' && texto ? texto : g.texto_atual,
+    atualizado_em: agora,
+    fechado_em: payload.acao === 'APROVAR' ? '' : agora,
+    decisao: texto,
+    versao_aprovada: versaoNovaId || g.versao_aprovada || '',
+  });
+
+  const histId = gerarUid('EG48');
+  batch.set(doc(db, 'gerais_historico', histId), {
+    id: histId,
+    ocorrencia_id: g.id,
+    recebimento_id: '',
+    acao: `ADMIN_${payload.acao}`,
+    texto_anterior: g.texto_atual,
+    texto_novo: texto || g.texto_atual,
+    militar_id: email,
+    militar_nome: 'ADMIN',
+    ala_id: '',
+    ala_nome: '',
+    criado_em: agora,
+  });
+
+  const evtId = gerarUid('EVT');
+  batch.set(doc(db, 'auditoria', evtId), {
+    id: evtId,
+    evento: `P048_GERAL_ADMIN_${payload.acao}`,
+    entidade: 'OCORRENCIA_GERAL',
+    entidade_id: g.id,
+    responsavel: email,
+    momento: agora,
+    detalhes: { unidade: g.unidade, modalidade: g.modalidade, versao: versaoNovaId, justificativa: texto },
+  });
+
+  await batch.commit();
+  return { id: g.id, status: novoStatus, versao: versaoNovaNum };
+}
+
+// ============================================================
+// 3. CATÁLOGO DE MATERIAIS E CONJUNTOS (P036 / P048 / P050 / P051)
+// ============================================================
+
+export interface CatalogoUnidadeData {
+  unidade: string;
+  versao: { id: string; numero: number };
+  grupos: string[];
+  itens: (MaterialItem & { ativoBool: boolean })[];
+  pendentesIds: string[];
+}
+
+export async function carregarCatalogoUnidadeAdmin(unidade: string): Promise<CatalogoUnidadeData> {
+  await getAdminAuth();
+  const [versao, extrasSnap, pendentesSnap] = await Promise.all([
+    lerUltimaVersao('versoes', unidade),
+    getDoc(doc(db, 'config', `P036_COMPARTIMENTOS_${unidade}`)),
+    getDocs(query(collection(db, 'alteracoes'), where('unidade_atual', '==', unidade), limit(300))),
+  ]);
+
+  let extras: string[] = [];
+  if (extrasSnap.exists()) {
+    try {
+      const parsed = JSON.parse(String(extrasSnap.data()?.valor || '[]'));
+      if (Array.isArray(parsed)) extras = parsed.map((x) => String(x).trim()).filter(Boolean);
+    } catch {
+      extras = [];
+    }
+  }
+
+  const itens = versao.itens as MaterialItem[];
+  const grupos = [
+    ...new Set([
+      ...itens.map((i) => String(i.grupo || '').trim()).filter(Boolean),
+      ...extras,
+    ]),
+  ];
+
+  const pendentesIds = pendentesSnap.docs
+    .map((d) => d.data() as AlteracaoMaterialRecord)
+    .filter((a) => a.status === 'PENDENTE')
+    .map((a) => a.item_id);
+
+  return {
+    unidade,
+    versao: { id: versao.id, numero: Number(versao.numero) },
+    grupos,
+    itens: itens.map((i) => ({ ...i, ativoBool: itemAtivo(i) })),
+    pendentesIds,
+  };
+}
+
+export async function salvarMaterialCatalogoAdmin(payload: {
+  unidade: string;
+  versaoId: string;
+  id?: string;
+  nome: string;
+  grupo: string;
+  quantidade: number | string | null;
+  marca?: string;
+  modelo?: string;
+  tamanho?: string;
+  patrimonio?: string;
+  revisado?: boolean;
+  consumo?: boolean;
+  ehConjunto?: boolean;
+  conjuntoId?: string;
+  componentesConjunto?: string[];
+}): Promise<{ versaoId: string; numero: number }> {
+  const { email } = await getAdminAuth();
+  const nome = validarTextoAdmin(payload.nome, 160, true, 'nome');
+  const grupo = validarTextoAdmin(payload.grupo, 110, true, 'compartimento');
+  const marca = validarTextoAdmin(payload.marca, 100, false, 'marca');
+  const modelo = validarTextoAdmin(payload.modelo, 100, false, 'modelo');
+  const tamanho = validarTextoAdmin(payload.tamanho, 80, false, 'tamanho');
+  const patrimonio = validarTextoAdmin(payload.patrimonio, 100, false, 'patrimônio');
+
+  let quantidade: number | null = null;
+  if (
+    payload.quantidade !== undefined &&
+    payload.quantidade !== null &&
+    String(payload.quantidade).trim() !== ''
+  ) {
+    const n = Number(payload.quantidade);
+    if (!Number.isInteger(n) || n < 0 || n > 99999) {
+      throw new Error('Quantidade deve ser número inteiro não negativo.');
+    }
+    quantidade = n;
+  }
+  if (payload.consumo === true && quantidade !== null) {
+    throw new Error('Material de consumo não deve ter quantidade prevista.');
+  }
+
+  const cat = await carregarCatalogoUnidadeAdmin(payload.unidade);
+  if (cat.versao.id !== payload.versaoId) {
+    throw new Error('Mapa atualizado por outro usuário. Recarregue antes de salvar.');
+  }
+  if (!cat.grupos.includes(grupo)) {
+    throw new Error('Compartimento não cadastrado. Crie-o antes de salvar o material.');
+  }
+
+  const versao = await lerUltimaVersao('versoes', payload.unidade);
+  const itens: MaterialItem[] = JSON.parse(JSON.stringify(versao.itens));
+  const atual = payload.id ? itens.find((x) => x.id === payload.id) : undefined;
+  if (payload.id && (!atual || !itemAtivo(atual))) {
+    throw new Error('Material não encontrado ou desativado.');
+  }
+  if (atual && cat.pendentesIds.includes(atual.id)) {
+    throw new Error('Este material possui pendência em análise. Decida a pendência antes de editar.');
+  }
+
+  const antes = atual ? JSON.parse(JSON.stringify(atual)) : null;
+  const alvo: MaterialItem = atual || {
+    id: gerarUid('ITEM'),
+    tipo: 'MATERIAL',
+    grupo,
+    nome,
+    quantidade,
+    ativo: 'SIM',
+    origem: 'CADASTRO_ADMINISTRATIVO_P036',
+    observacaoOficial: '',
+    condicao: 'SEM_REGISTRO',
+    ordem: itens.length + 1,
+  };
+
+  const ehConjunto = payload.ehConjunto === true;
+  const conjuntoId = validarTextoAdmin(payload.conjuntoId, 120, false, 'conjunto pai');
+  const tipoControle =
+    payload.consumo === undefined ? String(alvo.tipoControle || '') : payload.consumo ? 'CONSUMO' : '';
+
+  if (ehConjunto && tipoControle === 'CONSUMO') {
+    throw new Error('Um conjunto não pode ser classificado como material de consumo.');
+  }
+  if (tipoControle === 'CONSUMO' && quantidade !== null) {
+    throw new Error('Material de consumo não deve ter quantidade prevista.');
+  }
+  if (ehConjunto && conjuntoId) {
+    throw new Error('Um conjunto não pode pertencer a outro conjunto.');
+  }
+  if (!ehConjunto && itens.some((x) => x.conjuntoId === alvo.id)) {
+    throw new Error('Este conjunto possui materiais vinculados. Desvincule-os primeiro.');
+  }
+  if (
+    atual &&
+    antes?.ehConjunto === true &&
+    !ehConjunto &&
+    Array.isArray(antes.componentesConjunto) &&
+    antes.componentesConjunto.length
+  ) {
+    throw new Error('Este conjunto possui componentes textuais históricos. Remova ou converta antes.');
+  }
+
+  Object.assign(alvo, {
+    nome,
+    grupo,
+    quantidade,
+    marca,
+    modelo,
+    tamanho,
+    patrimonio,
+    tipoControle,
+    ehConjunto,
+    conjuntoId,
+    ...(Array.isArray(payload.componentesConjunto)
+      ? { componentesConjunto: payload.componentesConjunto.map((c) => c.trim()).filter(Boolean) }
+      : {}),
+    nomeRevisto: true,
+    revisao: payload.revisado ? 'REVISADO_ADMIN' : atual?.revisao || 'REVISAR',
+  });
+
+  if (atual && JSON.stringify(antes) === JSON.stringify(alvo)) {
+    throw new Error('Nenhum dado foi alterado neste material.');
+  }
+  if (!atual) itens.push(alvo);
+
+  if (atual && ehConjunto && antes.grupo !== grupo) {
+    itens.filter((x) => x.conjuntoId === alvo.id).forEach((x) => (x.grupo = grupo));
+  }
+  validarVinculosMateriais(itens);
+
+  const agora = new Date().toISOString();
+  const verId = gerarUid('VER');
+  const nova: VersaoMapaRecord = {
+    id: verId,
+    unidade: payload.unidade,
+    numero: Number(versao.numero) + 1,
+    criado_em: agora,
+    autor: email,
+    itens,
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'versoes', verId), nova);
+  const evtId = gerarUid('EVT');
+  batch.set(doc(db, 'auditoria', evtId), {
+    id: evtId,
+    evento: atual ? 'CATALOGO_MATERIAL_EDITADO' : 'CATALOGO_MATERIAL_CRIADO',
+    entidade: 'MATERIAL',
+    entidade_id: alvo.id,
+    responsavel: email,
+    momento: agora,
+    detalhes: { unidade: payload.unidade, versaoAnterior: versao.id, versaoNova: verId },
+  });
+  await batch.commit();
+  return { versaoId: verId, numero: nova.numero };
+}
+
+export async function alterarStatusMaterialCatalogoAdmin(payload: {
+  unidade: string;
+  versaoId: string;
+  id: string;
+  ativar: boolean;
+}): Promise<{ versaoId: string; numero: number }> {
+  const { email } = await getAdminAuth();
+  const cat = await carregarCatalogoUnidadeAdmin(payload.unidade);
+  if (cat.versao.id !== payload.versaoId) {
+    throw new Error('Mapa atualizado. Recarregue o catálogo.');
+  }
+  const versao = await lerUltimaVersao('versoes', payload.unidade);
+  const itens: MaterialItem[] = JSON.parse(JSON.stringify(versao.itens));
+  const alvo = itens.find((x) => x.id === payload.id);
+  if (!alvo) throw new Error('Material não encontrado.');
+  if (alvo.oculto) throw new Error('Material ocultado definitivamente.');
+  if (itemAtivo(alvo) === payload.ativar) throw new Error('O material já está nessa situação.');
+  if (!payload.ativar && cat.pendentesIds.includes(alvo.id)) {
+    throw new Error('Resolva primeiro a alteração pendente deste material.');
+  }
+  if (!payload.ativar && itens.some((x) => x.conjuntoId === alvo.id && itemAtivo(x))) {
+    throw new Error('Conjunto tem componentes ativos. Retire-os antes de desativar.');
+  }
+
+  alvo.ativo = payload.ativar ? 'SIM' : 'NAO';
+  const agora = new Date().toISOString();
+  const verId = gerarUid('VER');
+  const nova: VersaoMapaRecord = {
+    id: verId,
+    unidade: payload.unidade,
+    numero: Number(versao.numero) + 1,
+    criado_em: agora,
+    autor: email,
+    itens,
+  };
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'versoes', verId), nova);
+  const evtId = gerarUid('EVT');
+  batch.set(doc(db, 'auditoria', evtId), {
+    id: evtId,
+    evento: payload.ativar ? 'CATALOGO_MATERIAL_REATIVADO' : 'CATALOGO_MATERIAL_DESATIVADO',
+    entidade: 'MATERIAL',
+    entidade_id: alvo.id,
+    responsavel: email,
+    momento: agora,
+    detalhes: { unidade: payload.unidade, ativo: payload.ativar },
+  });
+  await batch.commit();
+  return { versaoId: verId, numero: nova.numero };
+}
+
+export async function ocultarMaterialCatalogoAdmin(payload: {
+  unidade: string;
+  versaoId: string;
+  id: string;
+}): Promise<{ versaoId: string; numero: number }> {
+  const { email } = await getAdminAuth();
+  const cat = await carregarCatalogoUnidadeAdmin(payload.unidade);
+  if (cat.versao.id !== payload.versaoId) throw new Error('Mapa atualizado.');
+  const versao = await lerUltimaVersao('versoes', payload.unidade);
+  const itens: MaterialItem[] = JSON.parse(JSON.stringify(versao.itens));
+  const alvo = itens.find((x) => x.id === payload.id);
+  if (!alvo) throw new Error('Material não encontrado.');
+  if (itemAtivo(alvo)) throw new Error('Desative o material antes de ocultar.');
+  if (alvo.oculto) throw new Error('Material já ocultado.');
+  if (cat.pendentesIds.includes(alvo.id)) throw new Error('Analise a pendência antes de ocultar.');
+
+  const vinculados = itens.filter((x) => x.conjuntoId === alvo.id);
+  if (vinculados.some((x) => itemAtivo(x))) {
+    throw new Error('Conjunto possui componentes ativos. Desvincule antes de ocultar.');
+  }
+  delete alvo.conjuntoId;
+  vinculados.forEach((x) => delete x.conjuntoId);
+  alvo.oculto = true;
+
+  const agora = new Date().toISOString();
+  const verId = gerarUid('VER');
+  const nova: VersaoMapaRecord = {
+    id: verId,
+    unidade: payload.unidade,
+    numero: Number(versao.numero) + 1,
+    criado_em: agora,
+    autor: email,
+    itens,
+  };
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'versoes', verId), nova);
+  const evtId = gerarUid('EVT');
+  batch.set(doc(db, 'auditoria', evtId), {
+    id: evtId,
+    evento: 'P051_MATERIAL_OCULTADO',
+    entidade: 'MATERIAL',
+    entidade_id: alvo.id,
+    responsavel: email,
+    momento: agora,
+    detalhes: { unidade: payload.unidade, nome: alvo.nome },
+  });
+  await batch.commit();
+  return { versaoId: verId, numero: nova.numero };
+}
+
+export async function criarCompartimentoCatalogoAdmin(payload: {
+  unidade: string;
+  versaoId: string;
+  nome: string;
+}) {
+  const { email } = await getAdminAuth();
+  const nome = validarTextoAdmin(payload.nome, 110, true, 'nome do compartimento');
+  const cat = await carregarCatalogoUnidadeAdmin(payload.unidade);
+  if (cat.versao.id !== payload.versaoId) throw new Error('Mapa atualizado.');
+  if (cat.grupos.some((g) => g.toLocaleUpperCase('pt-BR') === nome.toLocaleUpperCase('pt-BR'))) {
+    throw new Error('Compartimento já cadastrado.');
+  }
+  const cfgId = `P036_COMPARTIMENTOS_${payload.unidade}`;
+  const snap = await getDoc(doc(db, 'config', cfgId));
+  const extras: string[] = snap.exists() ? JSON.parse(String(snap.data()?.valor || '[]')) : [];
+  extras.push(nome);
+  await setDoc(doc(db, 'config', cfgId), {
+    chave: cfgId,
+    valor: JSON.stringify([...new Set(extras)]),
+  });
+  await setDoc(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'CATALOGO_COMPARTIMENTO_CRIADO',
+    entidade: 'COMPARTIMENTO',
+    entidade_id: nome,
+    responsavel: email,
+    momento: new Date().toISOString(),
+    detalhes: { unidade: payload.unidade, nome },
+  });
+}
+
+export async function salvarComposicaoConjuntoAdmin(payload: {
+  unidade: string;
+  versaoId: string;
+  id: string;
+  componentes: string[];
+}): Promise<{ versaoId: string; numero: number }> {
+  const { email } = await getAdminAuth();
+  const versao = await lerUltimaVersao('versoes', payload.unidade);
+  if (versao.id !== payload.versaoId) throw new Error('Mapa atualizado. Reabra o catálogo.');
+  const itens: MaterialItem[] = JSON.parse(JSON.stringify(versao.itens));
+  const pai = itens.find((x) => x.id === payload.id);
+  if (!pai || pai.ehConjunto !== true || !itemAtivo(pai)) {
+    throw new Error('Conjunto inativo ou ausente.');
+  }
+  const compSet = new Set(payload.componentes);
+  for (const cid of compSet) {
+    const it = itens.find((a) => a.id === cid);
+    if (!it || it.ehConjunto === true || !itemAtivo(it)) {
+      throw new Error('Somente materiais ativos podem integrar o conjunto.');
+    }
+    if (it.grupo !== pai.grupo) {
+      throw new Error('Mova o material para o mesmo compartimento do conjunto antes de vincular.');
+    }
+  }
+  itens.forEach((it) => {
+    if (it.conjuntoId === pai.id) delete it.conjuntoId;
+  });
+  itens.forEach((it) => {
+    if (compSet.has(it.id)) it.conjuntoId = pai.id;
+  });
+  validarVinculosMateriais(itens);
+
+  const agora = new Date().toISOString();
+  const verId = gerarUid('VER');
+  const nova: VersaoMapaRecord = {
+    id: verId,
+    unidade: payload.unidade,
+    numero: Number(versao.numero) + 1,
+    criado_em: agora,
+    autor: email,
+    itens,
+  };
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'versoes', verId), nova);
+  batch.set(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'P048_COMPOSICAO_CONJUNTO_EDITADA',
+    entidade: 'MATERIAL',
+    entidade_id: pai.id,
+    responsavel: email,
+    momento: agora,
+    detalhes: { unidade: payload.unidade, componentes: [...compSet] },
+  });
+  await batch.commit();
+  return { versaoId: verId, numero: nova.numero };
+}
+
+// ============================================================
+// 4. FOTOS OFICIAIS E EVIDÊNCIAS (P037 / LIMPEZA 180D)
+// ============================================================
+
+export async function carregarFotosMaterialAdmin(unidade: string, itemId: string) {
+  await getAdminAuth();
+  const versao = await lerUltimaVersao('versoes', unidade);
+  const item = (versao.itens as MaterialItem[]).find((x) => x.id === itemId);
+  if (!item) throw new Error('Material não encontrado.');
+  const oficial = item.fotoOficialId
+    ? (await getDoc(doc(db, 'fotos_oficiais', item.fotoOficialId))).data() as FotoOficialRecord | undefined
+    : undefined;
+  const altsSnap = await getDocs(
+    query(collection(db, 'alteracoes'), where('item_id', '==', itemId), limit(100))
+  );
+  const anexos = altsSnap.docs.flatMap((d) => {
+    const a = d.data() as AlteracaoMaterialRecord;
+    return (a.fotos || []).map((f) => ({ id: f.id, nome: f.nome || f.id, criadoEm: a.criado_em, origem: f.origem }));
+  });
+  return {
+    versaoId: versao.id,
+    oficial: oficial ? { id: oficial.id, criadoEm: oficial.criado_em, dataUrl: oficial.data_url } : null,
+    anexos,
+  };
+}
+
+export async function salvarFotoOficialAdmin(payload: {
+  unidade: string;
+  versaoId: string;
+  itemId: string;
+  dataUrl: string;
+  origemAnexoId?: string;
+}): Promise<{ fotoId: string; numero: number }> {
+  const { email } = await getAdminAuth();
+  if (!payload.dataUrl.startsWith('data:image/jpeg;base64,') || payload.dataUrl.length > 900_000) {
+    throw new Error('Imagem JPEG inválida ou acima de 880 KB.');
+  }
+  const versao = await lerUltimaVersao('versoes', payload.unidade);
+  if (versao.id !== payload.versaoId) throw new Error('O mapa mudou. Recarregue antes de salvar.');
+  const itens: MaterialItem[] = JSON.parse(JSON.stringify(versao.itens));
+  const item = itens.find((x) => x.id === payload.itemId && itemAtivo(x));
+  if (!item) throw new Error('Material não encontrado ou inativo.');
+
+  const fid = gerarUid('FOTO');
+  const agora = new Date().toISOString();
+  const verId = gerarUid('VER');
+  item.fotoOficialId = fid;
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'fotos_oficiais', fid), {
+    id: fid,
+    unidade: payload.unidade,
+    item_id: item.id,
+    data_url: payload.dataUrl,
+    nome: `${fid}.jpg`,
+    criado_em: agora,
+    origem_anexo_id: payload.origemAnexoId || '',
+  });
+  batch.set(doc(db, 'versoes', verId), {
+    id: verId,
+    unidade: payload.unidade,
+    numero: Number(versao.numero) + 1,
+    criado_em: agora,
+    autor: email,
+    itens,
+  });
+  batch.set(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'FOTO_OFICIAL_ATUALIZADA',
+    entidade: 'MATERIAL',
+    entidade_id: item.id,
+    responsavel: email,
+    momento: agora,
+    detalhes: { unidade: payload.unidade, fotoId: fid, versaoNova: verId },
+  });
+  await batch.commit();
+  return { fotoId: fid, numero: Number(versao.numero) + 1 };
+}
+
+export async function abrirFotoAdmin(
+  tipo: 'oficial' | 'evidencia' | 'viatura',
+  id: string
+): Promise<string> {
+  await getAdminAuth();
+  const col = tipo === 'oficial' ? 'fotos_oficiais' : tipo === 'viatura' ? 'viatura_anexos' : 'anexos';
+  const snap = await getDoc(doc(db, col, id));
+  if (!snap.exists()) throw new Error('Foto não localizada.');
+  const data = snap.data() as AnexoRecord | FotoOficialRecord;
+  if ('origem' in data && data.origem === 'LEGADO_NAO_MIGRADO') {
+    throw new Error('Referência histórica preservada do Drive antigo; arquivo não migrado neste pacote.');
+  }
+  if (!data.data_url) throw new Error('Conteúdo de imagem indisponível.');
+  return data.data_url;
+}
+
+// ============================================================
+// 5. UNIDADES (P037 / P051 / P052 / P056)
+// ============================================================
+
+export async function listarUnidadesAdmin(): Promise<(UnidadeRecord & { disponivel: boolean; motivo?: string })[]> {
+  await getAdminAuth();
+  const [unSnap, sitSnap] = await Promise.all([
+    getDocs(collection(db, 'unidades')),
+    getDocs(collection(db, 'situacoes_unidades')),
+  ]);
+  const sitMap = new Map(sitSnap.docs.map((d) => [d.id, d.data() as SituacaoUnidadeRecord]));
+  return unSnap.docs
+    .map((d) => d.data() as UnidadeRecord)
+    .sort((a, b) => Number(a.ordem || 999) - Number(b.ordem || 999))
+    .map((u) => {
+      const s = sitMap.get(u.id);
+      return {
+        ...u,
+        disponivel: !s || s.situacao !== 'INDISPONIVEL',
+        motivo: s?.motivo || '',
+      };
+    });
+}
+
+export async function salvarUnidadeAdmin(payload: {
+  id?: string;
+  nome: string;
+  categoria: UnidadeCategoria;
+}): Promise<{ id: string }> {
+  const { email } = await getAdminAuth();
+  const nome = validarTextoAdmin(payload.nome, 100, true, 'nome da unidade');
+  if (!['OPERACIONAL', 'ADMINISTRATIVA', 'NAO_VEICULAR', 'SAO'].includes(payload.categoria)) {
+    throw new Error('Classificação inválida.');
+  }
+  if (payload.categoria === 'SAO' && payload.id !== 'SAO') {
+    throw new Error('Classificação SAO reservada para a unidade SAO.');
+  }
+  const todas = await listarUnidadesAdmin();
+  const atual = payload.id ? todas.find((u) => u.id === payload.id) : undefined;
+  if (payload.id && !atual) throw new Error('Unidade desconhecida.');
+  if (atual?.oculto) throw new Error('Unidade ocultada definitivamente.');
+  if (todas.some((u) => !u.oculto && u.id !== payload.id && u.nome.toLocaleUpperCase('pt-BR') === nome.toLocaleUpperCase('pt-BR'))) {
+    throw new Error('Já existe unidade com esse nome.');
+  }
+  const veiculo = payload.categoria !== 'NAO_VEICULAR';
+  if (atual && atual.viatura !== veiculo) {
+    throw new Error('Não é permitido mudar a natureza veicular de uma unidade existente.');
+  }
+
+  const uid = payload.id || gerarUid('UNI');
+  const agora = new Date().toISOString();
+  const batch = writeBatch(db);
+  const reg: UnidadeRecord = {
+    id: uid,
+    nome,
+    categoria: payload.categoria,
+    materiais: true,
+    viatura: veiculo,
+    aguaBomba: atual?.aguaBomba || false,
+    ativo: atual ? atual.ativo : true,
+    oculto: false,
+    ordem: atual ? atual.ordem : todas.length + 1,
+    criado_em: atual?.criado_em || agora,
+    atualizado_em: agora,
+  };
+  batch.set(doc(db, 'unidades', uid), reg);
+
+  if (!atual) {
+    batch.set(doc(db, 'versoes', gerarUid('VER')), {
+      id: gerarUid('VER'),
+      unidade: uid,
+      numero: 1,
+      criado_em: agora,
+      autor: email,
+      itens: [],
+    });
+    if (veiculo) {
+      batch.set(doc(db, 'versoes_viatura', gerarUid('VV')), {
+        id: gerarUid('VV'),
+        unidade: uid,
+        numero: 1,
+        criado_em: agora,
+        autor: email,
+        itens: VIATURA_ITENS_PADRAO.map((i) => ({ ...i })),
+      });
+    }
+  }
+  batch.set(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: atual ? 'UNIDADE_EDITADA' : 'UNIDADE_CRIADA',
+    entidade: 'UNIDADE',
+    entidade_id: uid,
+    responsavel: email,
+    momento: agora,
+    detalhes: { nome, categoria: payload.categoria },
+  });
+  await batch.commit();
+  await sincronizarOpcoesPublicas();
+  return { id: uid };
+}
+
+export async function alterarStatusUnidadeAdmin(id: string, ativo: boolean) {
+  const { email } = await getAdminAuth();
+  const todas = await listarUnidadesAdmin();
+  const u = todas.find((x) => x.id === id);
+  if (!u || u.oculto) throw new Error('Unidade inválida ou ocultada.');
+  if (!ativo) {
+    const [pMat, pVtr] = await Promise.all([
+      getDocs(query(collection(db, 'alteracoes'), where('unidade_atual', '==', id), limit(50))),
+      getDocs(query(collection(db, 'viatura_ocorrencias'), where('unidade', '==', id), limit(50))),
+    ]);
+    if (
+      pMat.docs.some((d) => d.data().status === 'PENDENTE') ||
+      pVtr.docs.some((d) => d.data().status === 'ABERTA')
+    ) {
+      throw new Error('Há ocorrências pendentes nesta unidade. Resolva antes de desativar.');
+    }
+  }
+  const agora = new Date().toISOString();
+  await updateDoc(doc(db, 'unidades', id), { ativo, atualizado_em: agora });
+  await setDoc(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: ativo ? 'UNIDADE_REATIVADA' : 'UNIDADE_DESATIVADA',
+    entidade: 'UNIDADE',
+    entidade_id: id,
+    responsavel: email,
+    momento: agora,
+    detalhes: { nome: u.nome },
+  });
+  await sincronizarOpcoesPublicas();
+}
+
+export async function moverOrdemUnidadeAdmin(id: string, direcao: -1 | 1) {
+  const { email } = await getAdminAuth();
+  const visiveis = (await listarUnidadesAdmin()).filter((u) => !u.oculto);
+  const i = visiveis.findIndex((u) => u.id === id);
+  const j = i + direcao;
+  if (i < 0 || j < 0 || j >= visiveis.length) throw new Error('Movimento de ordem inválido.');
+  [visiveis[i], visiveis[j]] = [visiveis[j], visiveis[i]];
+  const batch = writeBatch(db);
+  const agora = new Date().toISOString();
+  visiveis.forEach((u, idx) => {
+    batch.update(doc(db, 'unidades', u.id), { ordem: idx + 1, atualizado_em: agora });
+  });
+  const ids = visiveis.map((u) => u.id);
+  batch.set(doc(db, 'config', 'P056_ORDEM_UNIDADES'), {
+    chave: 'P056_ORDEM_UNIDADES',
+    valor: JSON.stringify(ids),
+  });
+  batch.set(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'P056_ORDEM_UNIDADES',
+    entidade: 'CONFIG',
+    entidade_id: 'P056_ORDEM_UNIDADES',
+    responsavel: email,
+    momento: agora,
+    detalhes: { unidade: id, direcao, ids },
+  });
+  await batch.commit();
+  await sincronizarOpcoesPublicas();
+}
+
+export async function alterarSituacaoUnidadeAdmin(
+  unidade: string,
+  situacao: 'OPERACAO' | 'INDISPONIVEL',
+  motivo = ''
+) {
+  const { email } = await getAdminAuth();
+  const mot = validarTextoAdmin(motivo, 220, situacao === 'INDISPONIVEL', 'motivo');
+  const agora = new Date().toISOString();
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'situacoes_unidades', unidade), {
+    unidade,
+    situacao,
+    motivo: mot,
+    atualizado_em: agora,
+  });
+  batch.set(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'P052_DISPONIBILIDADE',
+    entidade: 'UNIDADE',
+    entidade_id: unidade,
+    responsavel: email,
+    momento: agora,
+    detalhes: { situacao, motivo: mot },
+  });
+  await batch.commit();
+}
+
+// ============================================================
+// 6. EFETIVO, ALAS E ANTIGUIDADE (P039 / P040 / P051)
+// ============================================================
+
+export async function listarPessoasAdmin(): Promise<{
+  militares: MilitarRecord[];
+  alas: AlaRecord[];
+}> {
+  await getAdminAuth();
+  const [mSnap, aSnap] = await Promise.all([
+    getDocs(collection(db, 'militares')),
+    getDocs(collection(db, 'alas')),
+  ]);
+  const militares = mSnap.docs
+    .map((d) => d.data() as MilitarRecord)
+    .sort((a, b) => Number(a.posicao || 9999) - Number(b.posicao || 9999));
+  const alas = aSnap.docs
+    .map((d) => d.data() as AlaRecord)
+    .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  return { militares, alas };
+}
+
+export async function cadastrarMilitarAdmin(nomeRaw: string, posicaoRaw?: number) {
+  const { email } = await getAdminAuth();
+  const nome = validarTextoAdmin(nomeRaw, 120, true, 'nome do militar').replace(/\s+/g, ' ');
+  const { militares } = await listarPessoasAdmin();
+  if (
+    militares.some(
+      (m) => m.ativo !== 'OCULTO' && m.nome.trim().toLocaleLowerCase('pt-BR') === nome.toLocaleLowerCase('pt-BR')
+    )
+  ) {
+    throw new Error('Este nome já está cadastrado.');
+  }
+  const maxPos = militares.length + 1;
+  const pos = posicaoRaw && Number.isInteger(posicaoRaw) && posicaoRaw >= 1 && posicaoRaw <= maxPos ? posicaoRaw : maxPos;
+  const id = gerarUid('MIL');
+  const agora = new Date().toISOString();
+
+  const ordenados = [...militares];
+  const novoMil: MilitarRecord = { id, nome, ativo: 'SIM', posicao: pos, atualizado_em: agora };
+  ordenados.splice(pos - 1, 0, novoMil);
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'militares', id), novoMil);
+  ordenados.forEach((m, idx) => {
+    if (m.id !== id) {
+      batch.update(doc(db, 'militares', m.id), { posicao: idx + 1, atualizado_em: agora });
+    }
+  });
+  batch.set(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'MILITAR_CADASTRADO_COM_ANTIGUIDADE',
+    entidade: 'MILITARES',
+    entidade_id: id,
+    responsavel: email,
+    momento: agora,
+    detalhes: { nome, posicao: pos },
+  });
+  await batch.commit();
+  await sincronizarOpcoesPublicas();
+}
+
+export async function cadastrarAlaAdmin(nomeRaw: string) {
+  const { email } = await getAdminAuth();
+  const nome = validarTextoAdmin(nomeRaw, 120, true, 'nome da ala').replace(/\s+/g, ' ');
+  const { alas } = await listarPessoasAdmin();
+  if (
+    alas.some(
+      (a) => a.ativo !== 'OCULTO' && a.nome.trim().toLocaleLowerCase('pt-BR') === nome.toLocaleLowerCase('pt-BR')
+    )
+  ) {
+    throw new Error('Esta ala já está cadastrada.');
+  }
+  const id = gerarUid('ALA');
+  const agora = new Date().toISOString();
+  await setDoc(doc(db, 'alas', id), { id, nome, ativo: 'SIM' });
+  await setDoc(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'CADASTRO_CRIADO',
+    entidade: 'ALAS',
+    entidade_id: id,
+    responsavel: email,
+    momento: agora,
+    detalhes: { nome },
+  });
+  await sincronizarOpcoesPublicas();
+}
+
+export async function editarPessoaAdmin(
+  tipo: 'MILITARES' | 'ALAS',
+  id: string,
+  nomeNovo: string
+) {
+  const { email } = await getAdminAuth();
+  const nome = validarTextoAdmin(nomeNovo, 120, true, 'nome').replace(/\s+/g, ' ');
+  const col = tipo === 'MILITARES' ? 'militares' : 'alas';
+  await updateDoc(doc(db, col, id), { nome, atualizado_em: new Date().toISOString() });
+  await setDoc(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'CADASTRO_NOME_CORRIGIDO',
+    entidade: tipo,
+    entidade_id: id,
+    responsavel: email,
+    momento: new Date().toISOString(),
+    detalhes: { novo: nome },
+  });
+  await sincronizarOpcoesPublicas();
+}
+
+export async function alterarStatusPessoaAdmin(
+  tipo: 'MILITARES' | 'ALAS',
+  id: string,
+  status: 'SIM' | 'NAO' | 'OCULTO'
+) {
+  const { email } = await getAdminAuth();
+  const col = tipo === 'MILITARES' ? 'militares' : 'alas';
+  await updateDoc(doc(db, col, id), { ativo: status, atualizado_em: new Date().toISOString() });
+  await setDoc(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: status === 'OCULTO' ? 'P051_PESSOA_OCULTADA' : status === 'SIM' ? 'CADASTRO_REATIVADO' : 'CADASTRO_DESATIVADO',
+    entidade: tipo,
+    entidade_id: id,
+    responsavel: email,
+    momento: new Date().toISOString(),
+    detalhes: { status },
+  });
+  await sincronizarOpcoesPublicas();
+}
+
+export async function moverAntiguidadeMilitarAdmin(id: string, novaPosicao: number) {
+  const { email } = await getAdminAuth();
+  const { militares } = await listarPessoasAdmin();
+  const de = militares.findIndex((m) => m.id === id);
+  if (de < 0) throw new Error('Militar não encontrado.');
+  if (!Number.isInteger(novaPosicao) || novaPosicao < 1 || novaPosicao > militares.length) {
+    throw new Error(`Posição deve estar entre 1 e ${militares.length}.`);
+  }
+  const [item] = militares.splice(de, 1);
+  militares.splice(novaPosicao - 1, 0, item);
+
+  const agora = new Date().toISOString();
+  const batch = writeBatch(db);
+  militares.forEach((m, idx) => {
+    batch.update(doc(db, 'militares', m.id), { posicao: idx + 1, atualizado_em: agora });
+  });
+  batch.set(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'ANTIGUIDADE_ALTERADA',
+    entidade: 'MILITARES',
+    entidade_id: id,
+    responsavel: email,
+    momento: agora,
+    detalhes: { nome: item.nome, posicaoAnterior: de + 1, posicaoNova: novaPosicao },
+  });
+  await batch.commit();
+  await sincronizarOpcoesPublicas();
+}
+
+// ============================================================
+// 7. TRANSFERÊNCIAS DEFINITIVAS ENTRE MAPAS (P053-R2)
+// ============================================================
+
+export async function executarTransferenciaDefinitivaAdmin(payload: {
+  origem: string;
+  destino: string;
+  itensSelecionados: { id: string; grupoDestino: string }[];
+  chave: string;
+}): Promise<{ id: string; quantidade: number; pendencias: number }> {
+  const { email } = await getAdminAuth();
+  if (payload.origem === payload.destino) throw new Error('Origem e destino devem ser diferentes.');
+  if (!payload.itensSelecionados.length) throw new Error('Selecione ao menos um material.');
+
+  const [vOrig, vDest, pendOrigSnap, acautSnap] = await Promise.all([
+    lerUltimaVersao('versoes', payload.origem),
+    lerUltimaVersao('versoes', payload.destino),
+    getDocs(query(collection(db, 'alteracoes'), where('unidade_atual', '==', payload.origem), limit(300))),
+    getDocs(query(collection(db, 'acautelamentos'), where('unidade', '==', payload.origem), limit(200))),
+  ]);
+
+  const acautAtivos = new Set(
+    acautSnap.docs.map((d) => d.data() as AcautelamentoRecord).filter((a) => a.status === 'ATIVO').map((a) => a.item_id)
+  );
+  const destMap = Object.fromEntries(payload.itensSelecionados.map((x) => [x.id, x.grupoDestino]));
+  const selSet = new Set(payload.itensSelecionados.map((x) => x.id));
+
+  const origItens = vOrig.itens as MaterialItem[];
+  const destItens = vDest.itens as MaterialItem[];
+  const movidos = origItens.filter((it) => selSet.has(it.id));
+  if (movidos.length !== selSet.size) throw new Error('Seleção contém itens ausentes da origem.');
+  if (movidos.some((it) => !itemAtivo(it) || it.oculto)) {
+    throw new Error('Material inativo ou oculto não pode ser transferido.');
+  }
+  if (movidos.some((it) => acautAtivos.has(it.id))) {
+    throw new Error('Há material acautelado. Devolva-o antes de transferir.');
+  }
+  movidos.forEach((it) => {
+    if (it.conjuntoId && !selSet.has(it.conjuntoId)) {
+      throw new Error('Componente selecionado sem o conjunto pai. Transfira ambos.');
+    }
+    if (it.ehConjunto && origItens.some((x) => x.conjuntoId === it.id && !selSet.has(x.id))) {
+      throw new Error('Conjunto selecionado sem todos os seus componentes.');
+    }
+    if (it.conjuntoId && destMap[it.id] !== destMap[it.conjuntoId]) {
+      throw new Error('Conjunto e componentes devem ir para o mesmo compartimento no destino.');
+    }
+  });
+
+  const naOrigem = origItens.filter((it) => !selSet.has(it.id));
+  const noDestino = destItens.concat(movidos.map((it) => ({ ...it, grupo: destMap[it.id] })));
+  validarVinculosMateriais(naOrigem);
+  validarVinculosMateriais(noDestino);
+
+  const pendsMovidas = pendOrigSnap.docs
+    .map((d) => d.data() as AlteracaoMaterialRecord)
+    .filter((a) => a.status === 'PENDENTE' && selSet.has(a.item_id));
+
+  const agora = new Date().toISOString();
+  const transId = gerarUid('TRANS');
+  const vOrigNovaId = gerarUid('VER');
+  const vDestNovaId = gerarUid('VER');
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'versoes', vOrigNovaId), {
+    id: vOrigNovaId,
+    unidade: payload.origem,
+    numero: Number(vOrig.numero) + 1,
+    criado_em: agora,
+    autor: email,
+    referencia_id: transId,
+    itens: naOrigem,
+  });
+  batch.set(doc(db, 'versoes', vDestNovaId), {
+    id: vDestNovaId,
+    unidade: payload.destino,
+    numero: Number(vDest.numero) + 1,
+    criado_em: agora,
+    autor: email,
+    referencia_id: transId,
+    itens: noDestino,
+  });
+
+  pendsMovidas.forEach((p) => {
+    batch.update(doc(db, 'alteracoes', p.id), { unidade_atual: payload.destino });
+    const pmovId = gerarUid('PMOV');
+    batch.set(doc(db, 'pend_movimentacoes', pmovId), {
+      id: pmovId,
+      transferencia_id: transId,
+      alteracao_id: p.id,
+      item_id: p.item_id,
+      origem: payload.origem,
+      destino: payload.destino,
+      criado_em: agora,
+    });
+  });
+
+  const regTrans: TransferenciaRecord = {
+    id: transId,
+    chave: payload.chave,
+    origem: payload.origem,
+    destino: payload.destino,
+    origem_antes: vOrig.id,
+    destino_antes: vDest.id,
+    origem_depois: vOrigNovaId,
+    destino_depois: vDestNovaId,
+    status: 'CONCLUIDA',
+    itens: {
+      ids: [...selSet],
+      pendencias: pendsMovidas.map((x) => x.id),
+      gruposDestino: payload.itensSelecionados,
+    },
+    criado_em: agora,
+    concluido_em: agora,
+  };
+  batch.set(doc(db, 'transferencias', transId), regTrans);
+  batch.set(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'P053_PENDENCIAS_TRANSFERIDAS',
+    entidade: 'TRANSFERENCIA',
+    entidade_id: transId,
+    responsavel: email,
+    momento: agora,
+    detalhes: { origem: payload.origem, destino: payload.destino, materiais: movidos.length, pendencias: pendsMovidas.length },
+  });
+
+  await batch.commit();
+  return { id: transId, quantidade: movidos.length, pendencias: pendsMovidas.length };
+}
+
+// ============================================================
+// 8. RELATÓRIO HISTÓRICO ADMINISTRATIVO 90 DIAS (P040 / P057)
+// ============================================================
+
+export async function consultarRelatorioPeriodoAdmin(payload: {
+  inicio: string;
+  fim: string;
+  unidade?: string;
+  alaId?: string;
+}) {
+  await getAdminAuth();
+  const { inicio, fim, unidade = '', alaId = '' } = payload;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(inicio) || !/^\d{4}-\d{2}-\d{2}$/.test(fim)) {
+    throw new Error('Informe datas válidas (AAAA-MM-DD).');
+  }
+  const s = new Date(`${inicio}T12:00:00Z`);
+  const e = new Date(`${fim}T12:00:00Z`);
+  const diff = Math.round((e.getTime() - s.getTime()) / 86400000);
+  if (diff < 0 || diff > 89) {
+    throw new Error('Selecione um período de no máximo 90 dias, incluindo as duas datas.');
+  }
+
+  const opcoes = await carregarOpcoesPublicas();
+  const marco = opcoes.p057Marco;
+  const nomesUnidades = Object.fromEntries(opcoes.todasUnidades.map((u) => [u.id, u.nome]));
+  const nomeUn = (id: string) => nomesUnidades[id] || id;
+  const inRange = (dt?: string) => {
+    if (!dt) return false;
+    const d = diaCivilBrt(dt).chave;
+    return d >= inicio && d <= fim && p057DepoisMarco(dt, marco);
+  };
+
+  const [mrSnap, vrSnap, altSnap, ocoSnap, geraisSnap, movSnap, sitSnap, verSnap] = await Promise.all([
+    getDocs(collection(db, 'recebimentos')),
+    getDocs(collection(db, 'viatura_recebimentos')),
+    getDocs(collection(db, 'alteracoes')),
+    getDocs(collection(db, 'viatura_ocorrencias')),
+    getDocs(collection(db, 'gerais')),
+    getDocs(collection(db, 'movimentacoes_lotes')),
+    getDocs(collection(db, 'hist_situacoes')),
+    getDocs(collection(db, 'versoes')),
+  ]);
+
+  const nomeItemMap: Record<string, string> = {};
+  verSnap.docs.forEach((d) => {
+    const v = d.data() as VersaoMapaRecord;
+    (v.itens as MaterialItem[]).forEach((it) => {
+      if (it?.id && it?.nome) nomeItemMap[it.id] = it.nome;
+    });
+  });
+
+  const filtrar = (r: { unidade: string; ala_id: string }) =>
+    (!unidade || r.unidade === unidade) && (!alaId || r.ala_id === alaId);
+
+  const mr = mrSnap.docs
+    .map((d) => d.data() as RecebimentoRecord)
+    .filter((r) => r.status === 'ENVIADO' && inRange(r.criado_em) && filtrar(r));
+  const vr = vrSnap.docs
+    .map((d) => d.data() as RecebimentoRecord)
+    .filter((r) => r.status === 'ENVIADO' && inRange(r.criado_em) && filtrar(r));
+
+  const recebimentos = mr
+    .map((r) => ({ id: r.id, unidade: nomeUn(r.unidade), modalidade: 'MATERIAIS', militar: r.militar_nome, ala: r.ala_nome, quando: r.criado_em }))
+    .concat(
+      vr.map((r) => ({ id: r.id, unidade: nomeUn(r.unidade), modalidade: 'VIATURA', militar: r.militar_nome, ala: r.ala_nome, quando: r.criado_em }))
+    )
+    .sort((a, b) => a.quando.localeCompare(b.quando));
+
+  const selRec = new Set(recebimentos.map((r) => r.id));
+  const mrById = Object.fromEntries(mrSnap.docs.map((d) => [d.id, d.data() as RecebimentoRecord]));
+  const vrById = Object.fromEntries(vrSnap.docs.map((d) => [d.id, d.data() as RecebimentoRecord]));
+  const nomeV = Object.fromEntries(VIATURA_ITENS_PADRAO.map((i) => [i.id, i.nome]));
+
+  const alteracoes = altSnap.docs
+    .map((d) => d.data() as AlteracaoMaterialRecord)
+    .filter((a) => selRec.has(a.recebimento_id))
+    .map((a) => ({
+      id: a.id,
+      unidade: nomeUn(a.unidade),
+      modalidade: 'MATERIAIS',
+      item: nomeItemMap[a.item_id] || a.item_id,
+      descricao: a.descricao_original,
+      quantidade: a.quantidade_encontrada,
+      status: a.status as string,
+      quando: a.criado_em,
+      militar: mrById[a.recebimento_id]?.militar_nome || '',
+      ala: mrById[a.recebimento_id]?.ala_nome || '',
+      fotos: a.fotos || [],
+    }))
+    .concat(
+      ocoSnap.docs
+        .map((d) => d.data() as ViaturaOcorrenciaRecord)
+        .filter((o) => selRec.has(o.recebimento_id))
+        .map((o) => ({
+          id: o.id,
+          unidade: nomeUn(o.unidade),
+          modalidade: 'VIATURA',
+          item: nomeV[o.item_id] || o.item_id,
+          descricao: o.descricao_original,
+          quantidade: '',
+          status: o.status as string,
+          quando: o.criado_em,
+          militar: vrById[o.recebimento_id]?.militar_nome || '',
+          ala: vrById[o.recebimento_id]?.ala_nome || '',
+          fotos: o.fotos || [],
+        }))
+    )
+    .concat(
+      geraisSnap.docs
+        .map((d) => d.data() as GeralRecord)
+        .filter((g) => inRange(g.criado_em) && (!unidade || g.unidade === unidade) && (!alaId || g.ala_id === alaId))
+        .map((g) => ({
+          id: g.id,
+          unidade: nomeUn(g.unidade),
+          modalidade: g.modalidade,
+          item: 'OCORRÊNCIA GERAL',
+          descricao: g.texto_atual,
+          quantidade: '',
+          status: g.status as string,
+          quando: g.criado_em,
+          militar: g.militar_nome,
+          ala: g.ala_nome,
+          fotos: [],
+        }))
+    )
+    .sort((a, b) => a.quando.localeCompare(b.quando));
+
+  const movimentacoes = movSnap.docs
+    .map((d) => d.data() as LoteMovRecord)
+    .filter((l) => l.status === 'CONCLUIDA' && inRange(l.criado_em) && (!unidade || l.origem === unidade || l.destino === unidade) && (!alaId || l.ala_id === alaId))
+    .map((l) => ({ ...l, origem: nomeUn(l.origem), destino: nomeUn(l.destino) }));
+
+  const situacoes = sitSnap.docs
+    .map((d) => d.data() as HistSituacaoRecord)
+    .filter((x) => x.status === 'CONCLUIDA' && inRange(x.criado_em) && (!unidade || x.unidade === unidade) && (!alaId || x.ala_id === alaId))
+    .map((x) => ({ ...x, unidade: nomeUn(x.unidade) }));
+
+  return {
+    inicio,
+    fim,
+    inicioHistorico: marco,
+    recebimentos,
+    alteracoes,
+    movimentacoes,
+    situacoes,
+  };
+}
+
+// ============================================================
+// 9. LINKS ÚTEIS (PDFs, LINKS EXTERNOS & V-ÁRVORE)
+// ============================================================
+
+export async function listarLinksAdmin(): Promise<DocumentoLinkRecord[]> {
+  await getAdminAuth();
+  const snap = await getDocs(collection(db, 'links'));
+  const dbLinks = snap.docs.map((d) => d.data() as DocumentoLinkRecord);
+  const byId = new Map<string, DocumentoLinkRecord>();
+  BUILTIN_LINKS_PADRAO.forEach((b) => byId.set(b.id, b));
+  dbLinks.forEach((d) => {
+    const base = byId.get(d.id);
+    byId.set(d.id, base ? { ...base, ...d, builtin: true } : d);
+  });
+  return [...byId.values()].sort((a, b) => a.titulo.localeCompare(b.titulo, 'pt-BR'));
+}
+
+export async function salvarLinkAdmin(payload: {
+  id?: string;
+  titulo: string;
+  descricao: string;
+  categoria: string;
+  tipo?: 'PDF_NUVEM' | 'PDF_LOCAL' | 'LINK_EXTERNO';
+  url?: string;
+  ativo?: 'SIM' | 'NAO';
+  pdfDataUrl?: string;
+}): Promise<{ id: string }> {
+  const { email } = await getAdminAuth();
+  const titulo = validarTextoAdmin(payload.titulo, 120, true, 'título');
+  const descricao = validarTextoAdmin(payload.descricao, 450, false, 'descrição');
+  const categoria = validarTextoAdmin(payload.categoria, 80, false, 'categoria');
+  const id = payload.id || gerarUid('DOC');
+
+  const existente = await getDoc(doc(db, 'links', id));
+  const builtin = BUILTIN_LINKS_PADRAO.find((b) => b.id === id);
+  const base = existente.exists() ? (existente.data() as DocumentoLinkRecord) : builtin;
+
+  const tipo = payload.tipo || base?.tipo || 'PDF_NUVEM';
+  let url = base?.url || '';
+  if (tipo === 'LINK_EXTERNO') {
+    url = validarTextoAdmin(payload.url ?? base?.url, 600, true, 'URL do link');
+    if (!/^https?:\/\//i.test(url)) {
+      throw new Error('A URL externa deve começar com http:// ou https://');
+    }
+  } else if (tipo === 'PDF_NUVEM' && !base && !payload.pdfDataUrl) {
+    throw new Error('Selecione um arquivo PDF para cadastrar o novo documento.');
+  }
+
+  if (payload.pdfDataUrl && payload.pdfDataUrl.length > 945_000) {
+    throw new Error('O PDF excedeu o limite máximo (680 KB).');
+  }
+
+  const agora = new Date().toISOString();
+  const batch = writeBatch(db);
+  const meta: DocumentoLinkRecord = {
+    id,
+    titulo,
+    descricao,
+    categoria,
+    tipo,
+    ...(tipo === 'LINK_EXTERNO' ? { url } : {}),
+    ...(base?.asset_path ? { asset_path: base.asset_path } : {}),
+    ...(builtin ? { builtin: true } : {}),
+    ativo: payload.ativo || base?.ativo || 'SIM',
+    criado_em: base?.criado_em || agora,
+    atualizado_em: agora,
+    temArquivo: Boolean(payload.pdfDataUrl || base?.temArquivo),
+  };
+  batch.set(doc(db, 'links', id), meta);
+  if (payload.pdfDataUrl) {
+    batch.set(doc(db, 'links_arquivos', id), {
+      id,
+      data_url: payload.pdfDataUrl,
+      atualizado_em: agora,
+    });
+  }
+  batch.set(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'P053_LINK_SALVO',
+    entidade: 'LINK',
+    entidade_id: id,
+    responsavel: email,
+    momento: agora,
+    detalhes: { titulo, tipo, substituiuArquivo: Boolean(payload.pdfDataUrl) },
+  });
+  await batch.commit();
+  return { id };
+}
+
+export async function alterarStatusLinkAdmin(id: string, ativo: boolean) {
+  const { email } = await getAdminAuth();
+  const agora = new Date().toISOString();
+  const ref = doc(db, 'links', id);
+  const snap = await getDoc(ref);
+  const builtin = BUILTIN_LINKS_PADRAO.find((b) => b.id === id);
+  if (!snap.exists() && builtin) {
+    await setDoc(ref, { ...builtin, ativo: ativo ? 'SIM' : 'NAO', atualizado_em: agora });
+  } else {
+    await updateDoc(ref, { ativo: ativo ? 'SIM' : 'NAO', atualizado_em: agora });
+  }
+  await setDoc(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'P053_LINK_SITUACAO',
+    entidade: 'LINK',
+    entidade_id: id,
+    responsavel: email,
+    momento: agora,
+    detalhes: { publicado: ativo },
+  });
+}
+
+// ============================================================
+// 9B. MANUTENÇÃO PREVENTIVA & HODÔMETRO DE VIATURAS
+// ============================================================
+
+export async function carregarManutencaoViaturasAdmin(): Promise<ViaturaManutencaoResumo[]> {
+  await getAdminAuth();
+  const [unSnap, manSnap, recSnap] = await Promise.all([
+    getDocs(collection(db, 'unidades')),
+    getDocs(query(collection(db, 'viatura_manutencao'), limit(100))),
+    getDocs(query(collection(db, 'viatura_recebimentos'), where('status', '==', 'ENVIADO'), limit(500))),
+  ]);
+
+  const viaturas = unSnap.docs
+    .map((d) => d.data() as UnidadeRecord)
+    .filter((u) => u.viatura && u.ativo && !u.oculto)
+    .sort((a, b) => Number(a.ordem || 999) - Number(b.ordem || 999));
+
+  const manMap = new Map<string, ViaturaManutencaoRecord>();
+  manSnap.docs.forEach((d) => {
+    const m = d.data() as ViaturaManutencaoRecord;
+    manMap.set(m.unidade, m);
+  });
+
+  const kmMap = new Map<string, { km: number; em: string; por: string }>();
+  manMap.forEach((m, unId) => {
+    if (typeof m.ultimo_hodometro === 'number') {
+      kmMap.set(unId, {
+        km: m.ultimo_hodometro,
+        em: m.ultimo_hodometro_em || m.atualizado_em,
+        por: m.ultimo_hodometro_por || 'Administração',
+      });
+    }
+  });
+
+  recSnap.docs
+    .map((d) => d.data() as RecebimentoRecord)
+    .sort((a, b) => String(a.criado_em).localeCompare(String(b.criado_em)))
+    .forEach((r) => {
+      if (typeof r.hodometro === 'number' && Number.isFinite(r.hodometro)) {
+        const atual = kmMap.get(r.unidade);
+        if (!atual || String(r.criado_em) >= atual.em || r.hodometro > atual.km) {
+          kmMap.set(r.unidade, { km: r.hodometro, em: r.criado_em, por: r.militar_nome });
+        }
+      }
+    });
+
+  return viaturas.map((u) => {
+    const man = manMap.get(u.id);
+    const kmInfo = kmMap.get(u.id);
+    const hodometro = kmInfo?.km ?? null;
+    return {
+      unidade: u,
+      ultimoHodometro: hodometro,
+      ultimoHodometroEm: kmInfo?.em || '',
+      ultimoHodometroPor: kmInfo?.por || '',
+      atualizadoEm: man?.atualizado_em || '',
+      itens: {
+        OLEO: avaliarItemManutencao('OLEO', man?.itens?.OLEO, hodometro),
+        ARREFECIMENTO: avaliarItemManutencao('ARREFECIMENTO', man?.itens?.ARREFECIMENTO, hodometro),
+        BATERIA: avaliarItemManutencao('BATERIA', man?.itens?.BATERIA, hodometro),
+      },
+    };
+  });
+}
+
+export async function salvarManutencaoViaturaAdmin(payload: {
+  unidade: string;
+  ultimo_hodometro?: number | null;
+  itens: Record<ManutencaoItemKey, ManutencaoItemConfig>;
+}): Promise<void> {
+  const { email } = await getAdminAuth();
+  const agora = new Date().toISOString();
+
+  const validarIntOpt = (val: unknown, campo: string): number | null => {
+    if (val === null || val === undefined || val === '') return null;
+    const n = Number(val);
+    if (!Number.isInteger(n) || n < 0 || n > 9999999) {
+      throw new Error(`Informe um valor inteiro válido em ${campo}.`);
+    }
+    return n;
+  };
+
+  const limparItem = (k: ManutencaoItemKey): ManutencaoItemConfig => {
+    const raw = payload.itens[k] || {};
+    const dt = String(raw.ultima_data || '').trim();
+    if (dt && !/^\d{4}-\d{2}-\d{2}$/.test(dt)) {
+      throw new Error(`Data inválida em ${MANUTENCAO_ITENS_META[k].titulo}.`);
+    }
+    return {
+      ultima_data: dt,
+      ultimo_km: validarIntOpt(raw.ultimo_km, `km da última troca (${k})`),
+      limite_km: validarIntOpt(raw.limite_km, `limite de km (${k})`),
+      limite_dias: validarIntOpt(raw.limite_dias, `limite de dias (${k})`),
+      aviso_antes_km: validarIntOpt(raw.aviso_antes_km, `antecedência em km (${k})`),
+      aviso_antes_dias: validarIntOpt(raw.aviso_antes_dias, `antecedência em dias (${k})`),
+      observacao: validarTextoAdmin(raw.observacao, 300, false, 'observação de manutenção'),
+    };
+  };
+
+  const hod = validarIntOpt(payload.ultimo_hodometro, 'hodômetro atual');
+  const existing = await getDoc(doc(db, 'viatura_manutencao', payload.unidade));
+  const prev = existing.exists() ? (existing.data() as ViaturaManutencaoRecord) : null;
+
+  const docData: ViaturaManutencaoRecord = {
+    unidade: payload.unidade,
+    ultimo_hodometro: hod,
+    ultimo_hodometro_em:
+      hod !== null && hod !== prev?.ultimo_hodometro ? agora : prev?.ultimo_hodometro_em || agora,
+    ultimo_hodometro_por:
+      hod !== null && hod !== prev?.ultimo_hodometro ? 'Administração' : prev?.ultimo_hodometro_por || 'Administração',
+    itens: {
+      OLEO: limparItem('OLEO'),
+      ARREFECIMENTO: limparItem('ARREFECIMENTO'),
+      BATERIA: limparItem('BATERIA'),
+    },
+    atualizado_em: agora,
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'viatura_manutencao', payload.unidade), docData);
+  const evtId = gerarUid('EVT');
+  batch.set(doc(db, 'auditoria', evtId), {
+    id: evtId,
+    evento: 'MANUTENCAO_VIATURA_ATUALIZADA',
+    entidade: 'VIATURA',
+    entidade_id: payload.unidade,
+    responsavel: email,
+    momento: agora,
+    detalhes: { ultimo_hodometro: hod },
+  });
+  await batch.commit();
+}
+
+// ============================================================
+// 10. FLAGS (P058), MARCO P057, ADMINS E RETENÇÃO ANUAL (SPARK)
+// ============================================================
+
+export async function alterarFlagP058Admin(habilitado: boolean) {
+  const { email } = await getAdminAuth();
+  const agora = new Date().toISOString();
+  await Promise.all([
+    setDoc(doc(db, 'config', 'P058_OCULTAR'), {
+      chave: 'P058_OCULTAR',
+      valor: habilitado ? 'NAO' : 'SIM',
+    }),
+    setDoc(doc(db, 'config', 'P058_HABILITADO'), {
+      chave: 'P058_HABILITADO',
+      valor: habilitado ? 'SIM' : 'NAO',
+    }),
+  ]);
+  await setDoc(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'P058_FLAG_ALTERADA',
+    entidade: 'CONFIG',
+    entidade_id: 'P058_OCULTAR',
+    responsavel: email,
+    momento: agora,
+    detalhes: { habilitado },
+  });
+  await sincronizarOpcoesPublicas();
+}
+
+export async function preverLimpezaAnualAdmin() {
+  await getAdminAuth();
+  const cutoffMs = Date.now() - 365 * 86400000;
+  const [recSnap, vrecSnap, altSnap, verSnap, anexSnap, ocoSnap, acompSnap, vanexSnap, audSnap, rawSnap] =
+    await Promise.all([
+      getDocs(collection(db, 'recebimentos')),
+      getDocs(collection(db, 'viatura_recebimentos')),
+      getDocs(collection(db, 'alteracoes')),
+      getDocs(collection(db, 'verificacoes')),
+      getDocs(collection(db, 'anexos')),
+      getDocs(collection(db, 'viatura_ocorrencias')),
+      getDocs(collection(db, 'viatura_acompanhamentos')),
+      getDocs(collection(db, 'viatura_anexos')),
+      getDocs(collection(db, 'auditoria')),
+      getDocs(collection(db, 'raw_import')),
+    ]);
+
+  const isOld = (iso?: string) => {
+    if (!iso) return false;
+    const t = new Date(iso).getTime();
+    return Number.isFinite(t) && t < cutoffMs;
+  };
+
+  const altAbertas = new Set<string>();
+  const altEncerradasAntigas = new Set<string>();
+  altSnap.docs.forEach((d) => {
+    const a = d.data() as AlteracaoMaterialRecord;
+    if (a.status === 'PENDENTE') altAbertas.add(a.id);
+    else if (isOld(a.analisado_em || a.criado_em)) altEncerradasAntigas.add(a.id);
+  });
+
+  const ocoAbertas = new Set<string>();
+  const ocoEncerradasAntigas = new Set<string>();
+  ocoSnap.docs.forEach((d) => {
+    const o = d.data() as ViaturaOcorrenciaRecord;
+    if (o.status === 'ABERTA') ocoAbertas.add(o.id);
+    else if (isOld(o.fechado_em || o.criado_em)) ocoEncerradasAntigas.add(o.id);
+  });
+
+  const recebimentosElegiveis = recSnap.docs
+    .filter((d) => {
+      const r = d.data() as RecebimentoRecord;
+      return isOld(r.criado_em);
+    })
+    .map((d) => d.id);
+
+  const viaturaRecebimentosElegiveis = vrecSnap.docs
+    .filter((d) => isOld((d.data() as RecebimentoRecord).criado_em))
+    .map((d) => d.id);
+
+  const verificacoesElegiveis = verSnap.docs
+    .filter((d) => {
+      const v = d.data() as VerificacaoMaterialRecord;
+      return !altAbertas.has(v.alteracao_id) && altEncerradasAntigas.has(v.alteracao_id) && isOld(v.criado_em);
+    })
+    .map((d) => d.id);
+
+  const anexosElegiveis = anexSnap.docs
+    .filter((d) => {
+      const a = d.data() as AnexoRecord;
+      return !altAbertas.has(a.referencia_id) && altEncerradasAntigas.has(a.referencia_id) && isOld(a.criado_em);
+    })
+    .map((d) => d.id);
+
+  const acompsElegiveis = acompSnap.docs
+    .filter((d) => {
+      const a = d.data() as ViaturaAcompRecord;
+      return !ocoAbertas.has(a.ocorrencia_id) && ocoEncerradasAntigas.has(a.ocorrencia_id) && isOld(a.criado_em);
+    })
+    .map((d) => d.id);
+
+  const vanexosElegiveis = vanexSnap.docs
+    .filter((d) => {
+      const a = d.data() as AnexoRecord;
+      return !ocoAbertas.has(a.referencia_id) && ocoEncerradasAntigas.has(a.referencia_id) && isOld(a.criado_em);
+    })
+    .map((d) => d.id);
+
+  const auditoriaElegivel = audSnap.docs
+    .filter((d) => isOld((d.data() as AuditoriaRecord).momento))
+    .map((d) => d.id);
+
+  const rawImportAntigo = rawSnap.docs.map((d) => d.id);
+
+  return {
+    cutoffIso: new Date(cutoffMs).toISOString(),
+    recebimentosElegiveis,
+    viaturaRecebimentosElegiveis,
+    verificacoesElegiveis,
+    anexosElegiveis,
+    acompsElegiveis,
+    vanexosElegiveis,
+    auditoriaElegivel,
+    rawImportAntigo,
+    totalElegiveis:
+      recebimentosElegiveis.length +
+      viaturaRecebimentosElegiveis.length +
+      verificacoesElegiveis.length +
+      anexosElegiveis.length +
+      acompsElegiveis.length +
+      vanexosElegiveis.length +
+      auditoriaElegivel.length,
+  };
+}
+
+export async function executarLimpezaAnualAdmin(payload: {
+  confirmacao: string;
+  backupSha256: string;
+  incluirRawImport?: boolean;
+}) {
+  const { email } = await getAdminAuth();
+  if (payload.confirmacao.trim() !== 'CONFIRMAR LIMPEZA ANUAL 365 DIAS') {
+    throw new Error('Frase de confirmação incorreta.');
+  }
+  if (!payload.backupSha256 || payload.backupSha256.length < 32) {
+    throw new Error('Exporte e baixe o backup JSON completo antes de executar a limpeza anual.');
+  }
+
+  const prev = await preverLimpezaAnualAdmin();
+  const targets: Array<[string, string]> = [
+    ...prev.recebimentosElegiveis.map((id): [string, string] => ['recebimentos', id]),
+    ...prev.viaturaRecebimentosElegiveis.map((id): [string, string] => ['viatura_recebimentos', id]),
+    ...prev.verificacoesElegiveis.map((id): [string, string] => ['verificacoes', id]),
+    ...prev.anexosElegiveis.map((id): [string, string] => ['anexos', id]),
+    ...prev.acompsElegiveis.map((id): [string, string] => ['viatura_acompanhamentos', id]),
+    ...prev.vanexosElegiveis.map((id): [string, string] => ['viatura_anexos', id]),
+    ...prev.auditoriaElegivel.map((id): [string, string] => ['auditoria', id]),
+    ...(payload.incluirRawImport ? prev.rawImportAntigo.map((id): [string, string] => ['raw_import', id]) : []),
+  ];
+
+  for (let i = 0; i < targets.length; i += 400) {
+    const chunk = targets.slice(i, i + 400);
+    const batch = writeBatch(db);
+    chunk.forEach(([col, id]) => batch.delete(doc(db, col, id)));
+    await batch.commit();
+  }
+
+  const agora = new Date().toISOString();
+  await setDoc(doc(db, 'limpeza', gerarUid('LIM')), {
+    id: gerarUid('LIM'),
+    tipo: 'LIMPEZA_ANUAL_365_DIAS',
+    momento: agora,
+    status: 'CONCLUIDA',
+    observacao: `Backup SHA-256: ${payload.backupSha256} | Removidos: ${targets.length} docs (>365d encerrados)`,
+  });
+  await setDoc(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'LIMPEZA_ANUAL_RETENCAO_EXECUTADA',
+    entidade: 'SISTEMA',
+    entidade_id: 'RETENCAO_365D',
+    responsavel: email,
+    momento: agora,
+    detalhes: { removidos: targets.length, backupSha256: payload.backupSha256 },
+  });
+
+  return { removidos: targets.length, momento: agora };
+}
+
+export async function listarAdminsDirectory(): Promise<AdminDirectoryEntry[]> {
+  await getAdminAuth();
+  const snap = await getDocs(collection(db, 'admin_directory'));
+  return snap.docs.map((d) => d.data() as AdminDirectoryEntry);
+}
+
+export async function salvarAdminDirectory(payload: {
+  email: string;
+  nome: string;
+  active: boolean;
+}) {
+  const { email: caller } = await getAdminAuth();
+  const targetEmail = validarTextoAdmin(payload.email, 160, true, 'e-mail').toLowerCase();
+  if (!targetEmail.includes('@')) throw new Error('Informe um e-mail válido.');
+  const nome = validarTextoAdmin(payload.nome, 120, true, 'nome');
+  if (targetEmail === BOOT_ADMIN_EMAIL && !payload.active) {
+    throw new Error('O administrador principal não pode ser desativado.');
+  }
+
+  const entry: AdminDirectoryEntry = {
+    email: targetEmail,
+    nome,
+    role: targetEmail === BOOT_ADMIN_EMAIL ? 'SUPER_ADMIN' : 'ADMIN',
+    active: payload.active,
+    created_at: new Date().toISOString(),
+    created_by: caller,
+  };
+  await setDoc(doc(db, 'admin_directory', targetEmail), entry);
+  await setDoc(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'ADMIN_DIRETORIO_ATUALIZADO',
+    entidade: 'ADMIN',
+    entidade_id: targetEmail,
+    responsavel: caller,
+    momento: new Date().toISOString(),
+    detalhes: { active: payload.active, nome },
+  });
+}
+
+export async function removerAdminDirectory(targetEmail: string) {
+  const { email: caller } = await getAdminAuth();
+  const norm = targetEmail.trim().toLowerCase();
+  if (norm === BOOT_ADMIN_EMAIL) {
+    throw new Error('O administrador principal não pode ser removido.');
+  }
+  await deleteDoc(doc(db, 'admin_directory', norm));
+  await setDoc(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'ADMIN_DIRETORIO_REMOVIDO',
+    entidade: 'ADMIN',
+    entidade_id: norm,
+    responsavel: caller,
+    momento: new Date().toISOString(),
+    detalhes: {},
+  });
+}
+
+export async function aplicarMarcoP057Admin(confirmacao: string) {
+  const { email } = await getAdminAuth();
+  if (confirmacao.trim() !== 'CONFIRMAR MARCO VISUAL P057') {
+    throw new Error('Digite exatamente: CONFIRMAR MARCO VISUAL P057');
+  }
+  const agora = new Date().toISOString();
+  await setDoc(doc(db, 'config', 'P057_INICIO_HISTORICO_ISO'), {
+    chave: 'P057_INICIO_HISTORICO_ISO',
+    valor: agora,
+  });
+  await setDoc(doc(db, 'auditoria', gerarUid('EVT')), {
+    id: gerarUid('EVT'),
+    evento: 'P057_NOVO_INICIO_HISTORICO',
+    entidade: 'HISTORICO',
+    entidade_id: agora,
+    responsavel: email,
+    momento: agora,
+    detalhes: { semExclusao: true },
+  });
+  await sincronizarOpcoesPublicas();
+  return { marco: agora };
+}
+
+export async function carregarAuditoriaRecenteAdmin(limite = 60): Promise<AuditoriaRecord[]> {
+  await getAdminAuth();
+  const snap = await getDocs(query(collection(db, 'auditoria'), limit(300)));
+  return snap.docs
+    .map((d) => d.data() as AuditoriaRecord)
+    .sort((a, b) => String(b.momento).localeCompare(String(a.momento)))
+    .slice(0, limite);
+}

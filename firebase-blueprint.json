@@ -1,0 +1,708 @@
+{
+  "entities": {
+    "PublicOptionsCache": {
+      "title": "PublicOptionsCache",
+      "description": "Leitura pública consolidada de unidades ativas, militares ordenados por antiguidade, alas, situações e flags operacionais.",
+      "type": "object",
+      "properties": {
+        "unidades": { "type": "array" },
+        "militares": { "type": "array" },
+        "alas": { "type": "array" },
+        "p058Enabled": { "type": "boolean" },
+        "p058Oculto": { "type": "boolean" },
+        "p057Marco": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["unidades", "militares", "alas", "p058Enabled", "updatedAt"]
+    },
+    "ConfigEntry": {
+      "title": "ConfigEntry",
+      "description": "Chave de configuração operacional ou marco visual P057.",
+      "type": "object",
+      "properties": {
+        "chave": { "type": "string", "maxLength": 120 },
+        "valor": { "type": "string", "maxLength": 4000 }
+      },
+      "required": ["chave", "valor"]
+    },
+    "Unidade": {
+      "title": "Unidade",
+      "description": "Unidade operacional, administrativa, não veicular ou SAO.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nome": { "type": "string", "maxLength": 160 },
+        "categoria": { "type": "string", "enum": ["OPERACIONAL", "ADMINISTRATIVA", "NAO_VEICULAR", "SAO"] },
+        "materiais": { "type": "boolean" },
+        "viatura": { "type": "boolean" },
+        "aguaBomba": { "type": "boolean" },
+        "ativo": { "type": "boolean" },
+        "oculto": { "type": "boolean" },
+        "ordem": { "type": "integer" },
+        "origem": { "type": "string", "maxLength": 40 },
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "atualizado_em": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "nome", "categoria", "materiais", "viatura", "ativo", "oculto", "ordem"]
+    },
+    "Militar": {
+      "title": "Militar",
+      "description": "Cadastro de militar do efetivo com posição de antiguidade e status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nome": { "type": "string", "maxLength": 160 },
+        "ativo": { "type": "string", "enum": ["SIM", "NAO", "OCULTO"] },
+        "posicao": { "type": "integer" },
+        "atualizado_em": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "nome", "ativo", "posicao"]
+    },
+    "Ala": {
+      "title": "Ala",
+      "description": "Ala operacional de serviço.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nome": { "type": "string", "maxLength": 120 },
+        "ativo": { "type": "string", "enum": ["SIM", "NAO", "OCULTO"] }
+      },
+      "required": ["id", "nome", "ativo"]
+    },
+    "VersaoMapa": {
+      "title": "VersaoMapa",
+      "description": "Snapshot versionado imutável de materiais ou checklist de viatura por unidade.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "unidade": { "type": "string", "maxLength": 80 },
+        "numero": { "type": "integer" },
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "autor": { "type": "string", "maxLength": 120 },
+        "referencia_id": { "type": "string", "maxLength": 80 },
+        "itens": { "type": "array" },
+        "extras_grupos": { "type": "array" }
+      },
+      "required": ["id", "unidade", "numero", "criado_em", "autor", "itens"]
+    },
+    "Recebimento": {
+      "title": "Recebimento",
+      "description": "Registro de conferência de materiais ou viatura enviado pela tropa.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chave_envio": { "type": "string", "minLength": 12, "maxLength": 80 },
+        "unidade": { "type": "string", "maxLength": 80 },
+        "versao_id": { "type": "string", "maxLength": 80 },
+        "militar_id": { "type": "string", "maxLength": 80 },
+        "militar_nome": { "type": "string", "maxLength": 160 },
+        "ala_id": { "type": "string", "maxLength": 80 },
+        "ala_nome": { "type": "string", "maxLength": 120 },
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "dia_brt": { "type": "string", "maxLength": 10 },
+        "status": { "type": "string", "enum": ["PROCESSANDO", "ENVIADO"] },
+        "hodometro": { "type": "integer" }
+      },
+      "required": ["id", "chave_envio", "unidade", "militar_id", "militar_nome", "ala_id", "ala_nome", "criado_em", "status"]
+    },
+    "AlteracaoMaterial": {
+      "title": "AlteracaoMaterial",
+      "description": "Divergência de quantidade ou condição aberta sobre material.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recebimento_id": { "type": "string", "maxLength": 80 },
+        "unidade": { "type": "string", "maxLength": 80 },
+        "unidade_atual": { "type": "string", "maxLength": 80 },
+        "item_id": { "type": "string", "maxLength": 80 },
+        "tipo": { "type": "string", "enum": ["QUANTIDADE", "CONDICAO"] },
+        "quantidade_encontrada": { "type": "string", "maxLength": 20 },
+        "descricao_original": { "type": "string", "maxLength": 800 },
+        "origem_ala": { "type": "string", "maxLength": 120 },
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["PENDENTE", "APROVADA", "REJEITADA", "RESOLVIDA"] },
+        "descricao_aprovada": { "type": "string", "maxLength": 800 },
+        "analisado_em": { "type": "string", "maxLength": 40 },
+        "versao_aprovada": { "type": "string", "maxLength": 80 },
+        "ultima_verificacao_em": { "type": "string", "maxLength": 40 },
+        "ultimo_resultado": { "type": "string", "maxLength": 40 },
+        "ultima_quantidade": { "type": "string", "maxLength": 20 },
+        "ultima_observacao": { "type": "string", "maxLength": 800 },
+        "verificacoes_count": { "type": "integer" },
+        "fotos": { "type": "array" }
+      },
+      "required": ["id", "recebimento_id", "unidade", "unidade_atual", "item_id", "tipo", "descricao_original", "criado_em", "status"]
+    },
+    "VerificacaoMaterial": {
+      "title": "VerificacaoMaterial",
+      "description": "Acompanhamento de pendência de material durante recebimento.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recebimento_id": { "type": "string", "maxLength": 80 },
+        "alteracao_id": { "type": "string", "maxLength": 80 },
+        "resultado": { "type": "string", "enum": ["IGUAL", "MUDOU", "RESOLVIDA"] },
+        "quantidade_encontrada": { "type": "string", "maxLength": 20 },
+        "observacao": { "type": "string", "maxLength": 800 },
+        "criado_em": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "recebimento_id", "alteracao_id", "resultado", "criado_em"]
+    },
+    "AnexoEvidencia": {
+      "title": "AnexoEvidencia",
+      "description": "Metadados e imagem opcional de evidência vinculada a alteração ou ocorrência.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referencia_id": { "type": "string", "maxLength": 80 },
+        "drive_file_id": { "type": "string", "maxLength": 120 },
+        "nome": { "type": "string", "maxLength": 200 },
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "origem": { "type": "string", "enum": ["LEGADO_NAO_MIGRADO", "NOVO_UPLOAD"] },
+        "data_url": { "type": "string", "maxLength": 900000 }
+      },
+      "required": ["id", "referencia_id", "criado_em", "origem"]
+    },
+    "ViaturaResposta": {
+      "title": "ViaturaResposta",
+      "description": "Resposta pontual de alteração no checklist mecânico da viatura.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recebimento_id": { "type": "string", "maxLength": 80 },
+        "unidade": { "type": "string", "maxLength": 80 },
+        "item_id": { "type": "string", "maxLength": 80 },
+        "resultado": { "type": "string", "enum": ["ALTERACAO", "NAO_VERIFICADO"] },
+        "observacao": { "type": "string", "maxLength": 500 },
+        "criado_em": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "recebimento_id", "unidade", "item_id", "resultado", "criado_em"]
+    },
+    "ViaturaOcorrencia": {
+      "title": "ViaturaOcorrencia",
+      "description": "Ocorrência mecânica aberta ou encerrada de viatura.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recebimento_id": { "type": "string", "maxLength": 80 },
+        "unidade": { "type": "string", "maxLength": 80 },
+        "item_id": { "type": "string", "maxLength": 80 },
+        "descricao_original": { "type": "string", "maxLength": 500 },
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["ABERTA", "APROVADA", "REJEITADA", "RESOLVIDA"] },
+        "fechado_em": { "type": "string", "maxLength": 40 },
+        "fechado_por": { "type": "string", "maxLength": 120 },
+        "justificativa_fechamento": { "type": "string", "maxLength": 500 },
+        "ultima_confirmacao_em": { "type": "string", "maxLength": 40 },
+        "ultima_confirmacao_resultado": { "type": "string", "maxLength": 40 },
+        "ultima_confirmacao_obs": { "type": "string", "maxLength": 500 },
+        "acompanhamentos_count": { "type": "integer" },
+        "fotos": { "type": "array" }
+      },
+      "required": ["id", "recebimento_id", "unidade", "item_id", "descricao_original", "criado_em", "status"]
+    },
+    "ViaturaAcompanhamento": {
+      "title": "ViaturaAcompanhamento",
+      "description": "Acompanhamento de ocorrência mecânica existente em novo turno.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recebimento_id": { "type": "string", "maxLength": 80 },
+        "ocorrencia_id": { "type": "string", "maxLength": 80 },
+        "resultado": { "type": "string", "enum": ["PERMANECE", "MUDOU", "SOLUCAO_INFORMADA"] },
+        "observacao": { "type": "string", "maxLength": 500 },
+        "criado_em": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "recebimento_id", "ocorrencia_id", "resultado", "criado_em"]
+    },
+    "OcorrenciaGeral": {
+      "title": "OcorrenciaGeral",
+      "description": "Ocorrência geral independente de item de mapa (P048).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "unidade": { "type": "string", "maxLength": 80 },
+        "modalidade": { "type": "string", "enum": ["MATERIAIS", "VIATURA"] },
+        "recebimento_id": { "type": "string", "maxLength": 80 },
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "militar_id": { "type": "string", "maxLength": 80 },
+        "militar_nome": { "type": "string", "maxLength": 160 },
+        "ala_id": { "type": "string", "maxLength": 80 },
+        "ala_nome": { "type": "string", "maxLength": 120 },
+        "texto_atual": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["PENDENTE", "APROVADA", "REJEITADA", "RESOLVIDA", "ENCERRADA"] },
+        "atualizado_em": { "type": "string", "maxLength": 40 },
+        "fechado_em": { "type": "string", "maxLength": 40 },
+        "decisao": { "type": "string", "maxLength": 1000 },
+        "versao_aprovada": { "type": "string", "maxLength": 80 }
+      },
+      "required": ["id", "unidade", "modalidade", "recebimento_id", "criado_em", "texto_atual", "status"]
+    },
+    "OcorrenciaGeralHistorico": {
+      "title": "OcorrenciaGeralHistorico",
+      "description": "Linha histórica de mudança em ocorrência geral (P048).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ocorrencia_id": { "type": "string", "maxLength": 80 },
+        "recebimento_id": { "type": "string", "maxLength": 80 },
+        "acao": { "type": "string", "maxLength": 40 },
+        "texto_anterior": { "type": "string", "maxLength": 1000 },
+        "texto_novo": { "type": "string", "maxLength": 1000 },
+        "militar_id": { "type": "string", "maxLength": 80 },
+        "militar_nome": { "type": "string", "maxLength": 160 },
+        "ala_id": { "type": "string", "maxLength": 80 },
+        "ala_nome": { "type": "string", "maxLength": 120 },
+        "criado_em": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "ocorrencia_id", "acao", "criado_em"]
+    },
+    "Acautelamento": {
+      "title": "Acautelamento",
+      "description": "Registro visual de acautelamento de material sem gerar alteração no mapa (P052).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chave": { "type": "string", "maxLength": 80 },
+        "unidade": { "type": "string", "maxLength": 80 },
+        "item_id": { "type": "string", "maxLength": 80 },
+        "descricao": { "type": "string", "maxLength": 500 },
+        "militar_id": { "type": "string", "maxLength": 80 },
+        "militar_nome": { "type": "string", "maxLength": 160 },
+        "ala_id": { "type": "string", "maxLength": 80 },
+        "ala_nome": { "type": "string", "maxLength": 120 },
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["ATIVO", "DEVOLVIDO"] },
+        "devolvido_em": { "type": "string", "maxLength": 40 },
+        "devolvido_por": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["id", "unidade", "item_id", "descricao", "militar_id", "militar_nome", "criado_em", "status"]
+    },
+    "SituacaoUnidade": {
+      "title": "SituacaoUnidade",
+      "description": "Situação operacional vigente da unidade (OPERACAO ou INDISPONIVEL).",
+      "type": "object",
+      "properties": {
+        "unidade": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "situacao": { "type": "string", "enum": ["OPERACAO", "INDISPONIVEL"] },
+        "motivo": { "type": "string", "maxLength": 500 },
+        "atualizado_em": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["unidade", "situacao", "atualizado_em"]
+    },
+    "Lacre": {
+      "title": "Lacre",
+      "description": "Controle de lacre de conjunto ou compartimento (P053).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "unidade": { "type": "string", "maxLength": 80 },
+        "conjunto_id": { "type": "string", "maxLength": 80 },
+        "numero": { "type": "string", "maxLength": 80 },
+        "militar_id": { "type": "string", "maxLength": 80 },
+        "militar_nome": { "type": "string", "maxLength": 160 },
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["ATIVO", "SUBSTITUIDO", "REMOVIDO"] },
+        "substituido_em": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "unidade", "conjunto_id", "numero", "criado_em", "status"]
+    },
+    "TransferenciaDefinitiva": {
+      "title": "TransferenciaDefinitiva",
+      "description": "Transferência definitiva entre mapas oficiais (P053).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chave": { "type": "string", "maxLength": 80 },
+        "origem": { "type": "string", "maxLength": 80 },
+        "destino": { "type": "string", "maxLength": 80 },
+        "origem_antes": { "type": "string", "maxLength": 80 },
+        "destino_antes": { "type": "string", "maxLength": 80 },
+        "origem_depois": { "type": "string", "maxLength": 80 },
+        "destino_depois": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["CONCLUIDA", "ERRO"] },
+        "itens": { "type": "array" },
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "concluido_em": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "origem", "destino", "status", "criado_em"]
+    },
+    "PendenciaMovimentacao": {
+      "title": "PendenciaMovimentacao",
+      "description": "Registro de vínculo atualizado de pendência após transferência definitiva.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "transferencia_id": { "type": "string", "maxLength": 80 },
+        "alteracao_id": { "type": "string", "maxLength": 80 },
+        "item_id": { "type": "string", "maxLength": 80 },
+        "origem": { "type": "string", "maxLength": 80 },
+        "destino": { "type": "string", "maxLength": 80 },
+        "criado_em": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "transferencia_id", "alteracao_id", "item_id", "origem", "destino", "criado_em"]
+    },
+    "LoteMovimentacao": {
+      "title": "LoteMovimentacao",
+      "description": "Lote de deslocamento temporário de materiais entre unidades (P055).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chave": { "type": "string", "maxLength": 80 },
+        "origem": { "type": "string", "maxLength": 80 },
+        "destino": { "type": "string", "maxLength": 80 },
+        "ids": { "type": "array" },
+        "militar_id": { "type": "string", "maxLength": 80 },
+        "militar_nome": { "type": "string", "maxLength": 160 },
+        "ala_id": { "type": "string", "maxLength": 80 },
+        "ala_nome": { "type": "string", "maxLength": 120 },
+        "motivo": { "type": "string", "maxLength": 300 },
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["CONCLUIDA"] }
+      },
+      "required": ["id", "origem", "destino", "militar_id", "motivo", "criado_em", "status"]
+    },
+    "ItemMovimentacao": {
+      "title": "ItemMovimentacao",
+      "description": "Linha de item pertencente a um lote de movimentação temporária (P055).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lote_id": { "type": "string", "maxLength": 80 },
+        "item_id": { "type": "string", "maxLength": 80 },
+        "unidade_mapa": { "type": "string", "maxLength": 80 },
+        "origem": { "type": "string", "maxLength": 80 },
+        "destino": { "type": "string", "maxLength": 80 },
+        "nome": { "type": "string", "maxLength": 200 },
+        "grupo_original": { "type": "string", "maxLength": 160 },
+        "quantidade": { "type": "string", "maxLength": 20 },
+        "criado_em": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "lote_id", "item_id", "unidade_mapa", "origem", "destino", "nome", "criado_em"]
+    },
+    "HistoricoSituacao": {
+      "title": "HistoricoSituacao",
+      "description": "Histórico de alterações de disponibilidade operacional (P055).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chave": { "type": "string", "maxLength": 80 },
+        "unidade": { "type": "string", "maxLength": 80 },
+        "situacao_anterior": { "type": "string", "maxLength": 40 },
+        "situacao_nova": { "type": "string", "maxLength": 40 },
+        "motivo": { "type": "string", "maxLength": 500 },
+        "militar_id": { "type": "string", "maxLength": 80 },
+        "militar_nome": { "type": "string", "maxLength": 160 },
+        "ala_id": { "type": "string", "maxLength": 80 },
+        "ala_nome": { "type": "string", "maxLength": 120 },
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["CONCLUIDA"] }
+      },
+      "required": ["id", "unidade", "situacao_nova", "criado_em", "status"]
+    },
+    "DocumentoLink": {
+      "title": "DocumentoLink",
+      "description": "Documento PDF ou guia publicado pela Administração.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titulo": { "type": "string", "maxLength": 160 },
+        "descricao": { "type": "string", "maxLength": 500 },
+        "categoria": { "type": "string", "maxLength": 80 },
+        "tipo": { "type": "string", "enum": ["PDF_NUVEM", "PDF_LOCAL", "LINK_EXTERNO"] },
+        "url": { "type": "string", "maxLength": 1000 },
+        "asset_path": { "type": "string", "maxLength": 300 },
+        "drive_file_id": { "type": "string", "maxLength": 200 },
+        "data_url": { "type": "string", "maxLength": 950000 },
+        "ativo": { "type": "string", "enum": ["SIM", "NAO"] },
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "atualizado_em": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "titulo", "categoria", "ativo", "criado_em"]
+    },
+    "FotoOficial": {
+      "title": "FotoOficial",
+      "description": "Foto oficial vinculada a item de catálogo (P037).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "unidade": { "type": "string", "maxLength": 80 },
+        "item_id": { "type": "string", "maxLength": 80 },
+        "drive_file_id": { "type": "string", "maxLength": 160 },
+        "data_url": { "type": "string", "maxLength": 900000 },
+        "nome": { "type": "string", "maxLength": 200 },
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "origem_anexo_id": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["id", "unidade", "item_id", "nome", "criado_em"]
+    },
+    "LimpezaRegistro": {
+      "title": "LimpezaRegistro",
+      "description": "Registro técnico de limpeza de anexos ou retenção anual.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tipo": { "type": "string", "maxLength": 60 },
+        "anexo_id": { "type": "string", "maxLength": 120 },
+        "drive_file_id": { "type": "string", "maxLength": 160 },
+        "momento": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "maxLength": 40 },
+        "observacao": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["id", "tipo", "momento", "status"]
+    },
+    "AuditoriaEvento": {
+      "title": "AuditoriaEvento",
+      "description": "Log imutável de auditoria operacional e administrativa.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "evento": { "type": "string", "maxLength": 120 },
+        "entidade": { "type": "string", "maxLength": 80 },
+        "entidade_id": { "type": "string", "maxLength": 120 },
+        "responsavel": { "type": "string", "maxLength": 160 },
+        "momento": { "type": "string", "maxLength": 40 },
+        "detalhes": { "type": "object" }
+      },
+      "required": ["id", "evento", "entidade", "entidade_id", "responsavel", "momento"]
+    },
+    "PendenciaInicialP057": {
+      "title": "PendenciaInicialP057",
+      "description": "Fotografia opcional de abertura do marco visual P057.",
+      "type": "object",
+      "properties": {
+        "registro_id": { "type": "string", "maxLength": 80 },
+        "modalidade": { "type": "string", "enum": ["MATERIAIS", "VIATURA"] },
+        "unidade": { "type": "string", "maxLength": 80 },
+        "item_id": { "type": "string", "maxLength": 80 },
+        "item_nome": { "type": "string", "maxLength": 200 },
+        "descricao_vigente": { "type": "string", "maxLength": 800 },
+        "quantidade": { "type": "string", "maxLength": 20 },
+        "status_inicio": { "type": "string", "maxLength": 40 },
+        "criado_em_original": { "type": "string", "maxLength": 40 },
+        "marco_em": { "type": "string", "maxLength": 40 },
+        "militar_nome": { "type": "string", "maxLength": 160 },
+        "militar_id": { "type": "string", "maxLength": 80 },
+        "ala_nome": { "type": "string", "maxLength": 120 },
+        "ala_id": { "type": "string", "maxLength": 80 },
+        "fotos": { "type": "array" }
+      },
+      "required": ["registro_id", "modalidade", "unidade", "item_id", "marco_em"]
+    },
+    "RawImportRow": {
+      "title": "RawImportRow",
+      "description": "Linha bruta imutável importada da planilha oficial Excel.",
+      "type": "object",
+      "properties": {
+        "source_sha256": { "type": "string", "maxLength": 64 },
+        "sheet": { "type": "string", "maxLength": 80 },
+        "excel_row": { "type": "integer" },
+        "header": { "type": "array" },
+        "values": { "type": "array" },
+        "imported_at": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["source_sha256", "sheet", "excel_row", "values", "imported_at"]
+    },
+    "AdminDirectoryEntry": {
+      "title": "AdminDirectoryEntry",
+      "description": "Diretório de e-mails autorizados como administradores do sistema.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "nome": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN"] },
+        "active": { "type": "boolean" },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "created_by": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["email", "role", "active", "created_at"]
+    },
+    "MigrationStatus": {
+      "title": "MigrationStatus",
+      "description": "Controle idempotente da importação determinística dos 1.888 registros oficiais.",
+      "type": "object",
+      "properties": {
+        "completed": { "type": "boolean" },
+        "source_sha256": { "type": "string", "maxLength": 64 },
+        "total_records": { "type": "integer" },
+        "total_sheets": { "type": "integer" },
+        "imported_at": { "type": "string", "maxLength": 40 },
+        "imported_by": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["completed", "source_sha256", "total_records", "total_sheets", "imported_at"]
+    },
+    "ViaturaManutencao": {
+      "title": "ViaturaManutencao",
+      "description": "Configuração preventiva e último hodômetro por viatura (óleo, arrefecimento, bateria).",
+      "type": "object",
+      "properties": {
+        "unidade": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ultimo_hodometro": { "type": "integer" },
+        "ultimo_hodometro_em": { "type": "string", "maxLength": 40 },
+        "ultimo_hodometro_por": { "type": "string", "maxLength": 160 },
+        "itens": { "type": "object" },
+        "atualizado_em": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["unidade", "itens", "atualizado_em"]
+    },
+    "ConnectionProbe": {
+      "title": "ConnectionProbe",
+      "description": "Documento de verificação inicial de conectividade Firestore.",
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" }
+      },
+      "required": ["ok"]
+    }
+  },
+  "firestore": {
+    "/public_meta/{docId}": {
+      "schema": { "$ref": "#/entities/PublicOptionsCache" },
+      "description": "Opções iniciais de navegação e estado operacional resumido."
+    },
+    "/config/{chave}": {
+      "schema": { "$ref": "#/entities/ConfigEntry" },
+      "description": "Configurações do sistema, flags P058 e marco P057."
+    },
+    "/unidades/{unidadeId}": {
+      "schema": { "$ref": "#/entities/Unidade" },
+      "description": "Cadastro de unidades efetivas e ordem administrativa."
+    },
+    "/militares/{militarId}": {
+      "schema": { "$ref": "#/entities/Militar" },
+      "description": "Efetivo e ordem de antiguidade."
+    },
+    "/alas/{alaId}": {
+      "schema": { "$ref": "#/entities/Ala" },
+      "description": "Alas de serviço."
+    },
+    "/versoes/{versaoId}": {
+      "schema": { "$ref": "#/entities/VersaoMapa" },
+      "description": "Snapshots imutáveis dos mapas de materiais."
+    },
+    "/versoes_viatura/{versaoId}": {
+      "schema": { "$ref": "#/entities/VersaoMapa" },
+      "description": "Snapshots imutáveis do checklist mecânico de viaturas."
+    },
+    "/recebimentos/{recebimentoId}": {
+      "schema": { "$ref": "#/entities/Recebimento" },
+      "description": "Recebimentos de materiais."
+    },
+    "/alteracoes/{alteracaoId}": {
+      "schema": { "$ref": "#/entities/AlteracaoMaterial" },
+      "description": "Alterações e pendências de materiais."
+    },
+    "/verificacoes/{verificacaoId}": {
+      "schema": { "$ref": "#/entities/VerificacaoMaterial" },
+      "description": "Verificações de pendências em recebimentos."
+    },
+    "/anexos/{anexoId}": {
+      "schema": { "$ref": "#/entities/AnexoEvidencia" },
+      "description": "Metadados e imagens de evidência de materiais."
+    },
+    "/viatura_recebimentos/{recebimentoId}": {
+      "schema": { "$ref": "#/entities/Recebimento" },
+      "description": "Recebimentos de checklist mecânico de viaturas."
+    },
+    "/viatura_respostas/{respostaId}": {
+      "schema": { "$ref": "#/entities/ViaturaResposta" },
+      "description": "Respostas por exceção do checklist mecânico."
+    },
+    "/viatura_ocorrencias/{ocorrenciaId}": {
+      "schema": { "$ref": "#/entities/ViaturaOcorrencia" },
+      "description": "Ocorrências mecânicas de viaturas."
+    },
+    "/viatura_acompanhamentos/{acompId}": {
+      "schema": { "$ref": "#/entities/ViaturaAcompanhamento" },
+      "description": "Acompanhamentos de ocorrências mecânicas."
+    },
+    "/viatura_anexos/{anexoId}": {
+      "schema": { "$ref": "#/entities/AnexoEvidencia" },
+      "description": "Evidências fotográficas de ocorrências de viatura."
+    },
+    "/gerais/{geralId}": {
+      "schema": { "$ref": "#/entities/OcorrenciaGeral" },
+      "description": "Ocorrências gerais P048."
+    },
+    "/gerais_historico/{histId}": {
+      "schema": { "$ref": "#/entities/OcorrenciaGeralHistorico" },
+      "description": "Histórico de ocorrências gerais P048."
+    },
+    "/acautelamentos/{cautelaId}": {
+      "schema": { "$ref": "#/entities/Acautelamento" },
+      "description": "Cautelas visuais P052."
+    },
+    "/situacoes_unidades/{unidadeId}": {
+      "schema": { "$ref": "#/entities/SituacaoUnidade" },
+      "description": "Situação operacional vigente das unidades."
+    },
+    "/lacres/{lacreId}": {
+      "schema": { "$ref": "#/entities/Lacre" },
+      "description": "Lacres de conjuntos e compartimentos P053."
+    },
+    "/transferencias/{transfId}": {
+      "schema": { "$ref": "#/entities/TransferenciaDefinitiva" },
+      "description": "Transferências definitivas entre mapas."
+    },
+    "/pend_movimentacoes/{pendMovId}": {
+      "schema": { "$ref": "#/entities/PendenciaMovimentacao" },
+      "description": "Vínculos de pendências movidas em transferências definitivas."
+    },
+    "/movimentacoes_lotes/{loteId}": {
+      "schema": { "$ref": "#/entities/LoteMovimentacao" },
+      "description": "Lotes de deslocamento temporário P055."
+    },
+    "/movimentacoes_itens/{itemMovId}": {
+      "schema": { "$ref": "#/entities/ItemMovimentacao" },
+      "description": "Itens vinculados a lotes de deslocamento P055."
+    },
+    "/hist_situacoes/{histSitId}": {
+      "schema": { "$ref": "#/entities/HistoricoSituacao" },
+      "description": "Histórico de mudanças de situação operacional P055."
+    },
+    "/links/{linkId}": {
+      "schema": { "$ref": "#/entities/DocumentoLink" },
+      "description": "Metadados de documentos publicados e PDF V-Árvore."
+    },
+    "/links_arquivos/{linkId}": {
+      "schema": { "$ref": "#/entities/DocumentoLink" },
+      "description": "Conteúdo binário (PDF em data_url) carregado sob demanda."
+    },
+    "/fotos_oficiais/{fotoId}": {
+      "schema": { "$ref": "#/entities/FotoOficial" },
+      "description": "Fotos oficiais de catálogo."
+    },
+    "/limpeza/{limpezaId}": {
+      "schema": { "$ref": "#/entities/LimpezaRegistro" },
+      "description": "Histórico de limpeza de anexos e retenção anual."
+    },
+    "/auditoria/{eventoId}": {
+      "schema": { "$ref": "#/entities/AuditoriaEvento" },
+      "description": "Trilha de auditoria do sistema."
+    },
+    "/pendencias_iniciais/{regId}": {
+      "schema": { "$ref": "#/entities/PendenciaInicialP057" },
+      "description": "Fotografia inicial opcional P057."
+    },
+    "/raw_import/{rawId}": {
+      "schema": { "$ref": "#/entities/RawImportRow" },
+      "description": "Camada bruta imutável das 31 abas do Excel oficial."
+    },
+    "/admin_directory/{email}": {
+      "schema": { "$ref": "#/entities/AdminDirectoryEntry" },
+      "description": "Diretório de e-mails de administradores autorizados."
+    },
+    "/migration_status/{docId}": {
+      "schema": { "$ref": "#/entities/MigrationStatus" },
+      "description": "Estado da migração determinística da base oficial."
+    },
+    "/viatura_manutencao/{unidadeId}": {
+      "schema": { "$ref": "#/entities/ViaturaManutencao" },
+      "description": "Manutenção preventiva e último hodômetro por viatura."
+    },
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/ConnectionProbe" },
+      "description": "Documento de teste de conexão Firestore."
+    }
+  }
+}
