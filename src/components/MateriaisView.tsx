@@ -454,12 +454,9 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
     setFeedback('');
 
     for (const p of dados.pendentes) {
-      const v = verificacoes[p.id];
-      if (!v || !v.resultado) {
-        setError('Confira todas as pendências anteriores (IGUAL, MUDOU ou RESOLVIDA) antes de enviar.');
-        return;
-      }
-      if (v.resultado !== 'IGUAL' && !v.observacao.trim()) {
+      const v = verificacoes[p.id] || { resultado: 'IGUAL', quantidade: '', observacao: '' };
+      const res = v.resultado || 'IGUAL';
+      if (res !== 'IGUAL' && !v.observacao.trim()) {
         setError(`Descreva o que foi observado na pendência de "${p.itemId}".`);
         return;
       }
