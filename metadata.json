@@ -1,0 +1,6 @@
+{
+  "name": "Mapa Carga - 2ª Cia BM Araguari",
+  "description": "Sistema operacional de controle de carga, viaturas e efetivo da 2ª Companhia de Bombeiros Militar de Araguari.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

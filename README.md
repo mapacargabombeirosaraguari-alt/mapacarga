@@ -1,11 +1,16 @@
-<div align="center">
+# Mapa Carga - 2ª Cia BM Araguari
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Sistema operacional de controle de carga, materiais, viaturas e efetivo da 2ª Companhia de Bombeiros Militar de Araguari.
 
-  <h1>Built with AI Studio</h2>
+## Funcionalidades Principais
+- Gestão de Carga por Unidade e Militar (Cautelas, Acautelamentos, Transferências Definitivas, Deslocamentos Temporários).
+- Conferência por Exceção (Materiais e Viaturas separados).
+- Gestão de Viatura, Quilometragem, Manutenção, Lacres e Equipamentos embarcados.
+- Relatórios Administrativos e Operacionais.
+- Auditoria e Snapshots Oficiais Versionados.
+- Controle de Acesso Baseado em Papéis (RBAC) e Segurança Avançada.
 
-  <p>The fastest path from prompt to production with Gemini.</p>
-
-  <a href="https://aistudio.google.com/apps">Start building</a>
-
-</div>
+## Tecnologias
+- Frontend: React 19, TypeScript, Tailwind CSS, Lucide Icons.
+- Backend: Node.js / Express (Full-stack).
+- Banco de Dados: Persistência robusta (PostgreSQL / SQLite / Firestore conforme configuração).
