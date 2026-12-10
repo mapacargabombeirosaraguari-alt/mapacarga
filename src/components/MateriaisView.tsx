@@ -696,34 +696,21 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
                         )}
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        {(['IGUAL', 'MUDOU', 'RESOLVIDA'] as const).map((opt) => (
-                          <button
-                            key={opt}
-                            type="button"
-                            onClick={() =>
-                              setVerificacoes((prev) => ({
-                                ...prev,
-                                [p.id]: { ...draft, resultado: opt },
-                              }))
-                            }
-                            className={`min-h-[42px] rounded-lg border text-xs font-semibold px-3 transition-colors ${
-                              draft.resultado === opt
-                                ? opt === 'RESOLVIDA'
-                                  ? 'bg-[#1c7c4d] text-white border-[#1c7c4d]'
-                                  : opt === 'MUDOU'
-                                    ? 'bg-[#9e5a08] text-white border-[#9e5a08]'
-                                    : 'bg-[#27564d] text-white border-[#27564d]'
-                                : 'bg-white text-[#14221f] border-[#d4deda] hover:bg-[#f4f7f5]'
-                            }`}
-                          >
-                            {opt === 'IGUAL'
-                              ? 'Permanece igual'
-                              : opt === 'MUDOU'
-                                ? 'Mudou situação'
-                                : 'Resolvida / Normalizada'}
-                          </button>
-                        ))}
+                      <div className="pt-1">
+                        <select
+                          value={draft.resultado || 'IGUAL'}
+                          onChange={(e) =>
+                            setVerificacoes((prev) => ({
+                              ...prev,
+                              [p.id]: { ...draft, resultado: e.target.value as 'IGUAL' | 'MUDOU' | 'RESOLVIDA' },
+                            }))
+                          }
+                          className="w-full sm:w-72 min-h-[44px] rounded-lg border border-[#d4deda] bg-white px-3 text-sm font-semibold text-[#14221f]"
+                        >
+                          <option value="IGUAL">Permanece igual</option>
+                          <option value="MUDOU">Mudou situação</option>
+                          <option value="RESOLVIDA">Resolvida / Normalizada</option>
+                        </select>
                       </div>
 
                       {draft.resultado && draft.resultado !== 'IGUAL' && (

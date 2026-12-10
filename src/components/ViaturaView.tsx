@@ -433,34 +433,21 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
                       )}
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      {(['PERMANECE', 'MUDOU', 'SOLUCAO_INFORMADA'] as const).map((opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          onClick={() =>
-                            setConfirmacoes((prev) => ({
-                              ...prev,
-                              [p.id]: { ...c, resultado: opt },
-                            }))
-                          }
-                          className={`min-h-[42px] rounded-lg border text-xs font-semibold px-3 ${
-                            c.resultado === opt
-                              ? opt === 'SOLUCAO_INFORMADA'
-                                ? 'bg-[#1c7c4d] text-white border-[#1c7c4d]'
-                                : opt === 'MUDOU'
-                                  ? 'bg-[#9e5a08] text-white border-[#9e5a08]'
-                                  : 'bg-[#27564d] text-white border-[#27564d]'
-                              : 'bg-white text-[#14221f] border-[#d4deda]'
-                          }`}
-                        >
-                          {opt === 'PERMANECE'
-                            ? 'Permanece igual'
-                            : opt === 'MUDOU'
-                              ? 'Mudou situação'
-                              : 'Solução informada'}
-                        </button>
-                      ))}
+                    <div className="pt-1">
+                      <select
+                        value={c.resultado || 'PERMANECE'}
+                        onChange={(e) =>
+                          setConfirmacoes((prev) => ({
+                            ...prev,
+                            [p.id]: { ...c, resultado: e.target.value as 'PERMANECE' | 'MUDOU' | 'SOLUCAO_INFORMADA' },
+                          }))
+                        }
+                        className="w-full sm:w-72 min-h-[44px] rounded-lg border border-[#d4deda] bg-white px-3 text-sm font-semibold text-[#14221f]"
+                      >
+                        <option value="PERMANECE">Permanece igual</option>
+                        <option value="MUDOU">Mudou situação</option>
+                        <option value="SOLUCAO_INFORMADA">Solução informada</option>
+                      </select>
                     </div>
 
                     {c.resultado && c.resultado !== 'PERMANECE' && (
