@@ -41,6 +41,7 @@ export function ServicoP058View({ onSuccessRefreshOptions }: ServicoP058ViewProp
   >([]);
   const [loadingItens, setLoadingItens] = useState(false);
   const [selecionados, setSelecionados] = useState<Set<string>>(new Set());
+  const [quantidadesMov, setQuantidadesMov] = useState<Record<string, number>>({});
   const [motivoMov, setMotivoMov] = useState('');
   const [militarId, setMilitarId] = useState('');
   const [alaId, setAlaId] = useState('');
@@ -78,6 +79,7 @@ export function ServicoP058View({ onSuccessRefreshOptions }: ServicoP058ViewProp
     if (!origem) {
       setItensOrigem([]);
       setSelecionados(new Set());
+      setQuantidadesMov({});
       return;
     }
     setLoadingItens(true);
@@ -85,6 +87,7 @@ export function ServicoP058View({ onSuccessRefreshOptions }: ServicoP058ViewProp
       .then((res) => {
         setItensOrigem(res);
         setSelecionados(new Set());
+        setQuantidadesMov({});
       })
       .catch((err) => setError(traduzirErroAmigavel(err)))
       .finally(() => setLoadingItens(false));
@@ -120,10 +123,12 @@ export function ServicoP058View({ onSuccessRefreshOptions }: ServicoP058ViewProp
         militarId,
         alaId,
         ids: [...selecionados],
+        quantidades: quantidadesMov,
       });
       setFeedback(`Movimentação temporária registrada (${res.itens} item(ns)).`);
       setMotivoMov('');
       setSelecionados(new Set());
+      setQuantidadesMov({});
       await carregar();
       if (origem) {
         const refreshed = await carregarItensOrigemOperacoes(origem);
@@ -347,26 +352,46 @@ export function ServicoP058View({ onSuccessRefreshOptions }: ServicoP058ViewProp
             <div className="max-h-64 overflow-y-auto border border-[#d4deda] rounded-lg divide-y divide-[#d4deda]">
               {itensOrigem.map((it) => {
                 const origNome = unidades.find((u) => u.id === it.unidadeMapa)?.nome || it.unidadeMapa;
+                const selecionado = selecionados.has(it.id);
+                const qtdTotal = typeof it.quantidade === 'number' ? it.quantidade : null;
                 return (
-                  <label
+                  <div
                     key={it.id}
-                    className="flex items-center gap-3 px-3 py-2.5 text-sm cursor-pointer hover:bg-[#f4f7f5]"
+                    className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 py-2.5 hover:bg-[#f4f7f5]"
                   >
-                    <input
-                      type="checkbox"
-                      checked={selecionados.has(it.id)}
-                      onChange={() => toggleItem(it)}
-                      className="w-4 h-4 accent-[#27564d]"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="font-medium text-[#14221f] truncate">
-                        {it.nome} {it.ehConjunto ? '(CONJUNTO)' : ''}
-                      </p>
-                      <p className="text-xs text-[#556b65]">
-                        {it.grupo} • Mapa de origem: {origNome}
-                      </p>
-                    </div>
-                  </label>
+                    <label className="flex items-center gap-3 text-sm cursor-pointer flex-1">
+                      <input
+                        type="checkbox"
+                        checked={selecionado}
+                        onChange={() => toggleItem(it)}
+                        className="w-4 h-4 accent-[#27564d]"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="font-medium text-[#14221f] truncate">
+                          {it.nome} {it.ehConjunto ? '(CONJUNTO)' : ''} {qtdTotal !== null ? `(Total: ${qtdTotal})` : ''}
+                        </p>
+                        <p className="text-xs text-[#556b65]">
+                          {it.grupo} • Mapa de origem: {origNome}
+                        </p>
+                      </div>
+                    </label>
+                    {selecionado && qtdTotal !== null && qtdTotal > 1 && (
+                      <div className="flex items-center gap-1.5 pl-7 sm:pl-0">
+                        <span className="text-xs font-semibold text-[#556b65]">Qtd a mover:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={qtdTotal}
+                          value={quantidadesMov[it.id] ?? qtdTotal}
+                          onChange={(e) => {
+                            const val = Math.max(1, Math.min(qtdTotal, Number(e.target.value) || 1));
+                            setQuantidadesMov((prev) => ({ ...prev, [it.id]: val }));
+                          }}
+                          className="w-20 min-h-[36px] rounded border border-[#d4deda] px-2 text-xs font-mono-num bg-white"
+                        />
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>

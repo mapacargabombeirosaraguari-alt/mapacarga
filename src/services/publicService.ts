@@ -1828,6 +1828,7 @@ export async function movimentarMateriaisTemporario(payload: {
   militarId: string;
   alaId: string;
   ids: string[];
+  quantidades?: Record<string, number>;
 }): Promise<{ id: string; itens: number; origem: string; destino: string; quando: string; repetido?: boolean }> {
   await exigirSessaoPublica();
   const chave = validarTexto(payload.chave, 80, true, 'chave');
@@ -1903,6 +1904,13 @@ export async function movimentarMateriaisTemporario(payload: {
 
   selecionados.forEach((x) => {
     const movId = gerarUid('MOV');
+    const q = payload.quantidades?.[x!.id];
+    const qtyStr =
+      q !== undefined && q !== null && Number.isFinite(q)
+        ? String(q)
+        : x!.quantidade === null || x!.quantidade === undefined
+          ? ''
+          : String(x!.quantidade);
     const reg: ItemMovRecord = {
       id: movId,
       lote_id: loteId,
@@ -1912,7 +1920,7 @@ export async function movimentarMateriaisTemporario(payload: {
       destino: payload.destino,
       nome: x!.nome,
       grupo_original: x!.grupo,
-      quantidade: x!.quantidade === null || x!.quantidade === undefined ? '' : String(x!.quantidade),
+      quantidade: qtyStr,
       criado_em: agora,
     };
     batch.set(doc(db, 'movimentacoes_itens', movId), reg);

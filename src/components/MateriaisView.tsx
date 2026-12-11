@@ -86,6 +86,7 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
   // Catalog navigation & visual-only optional checks
   const [busca, setBusca] = useState('');
   const [gruposAbertos, setGruposAbertos] = useState<Record<string, boolean>>({});
+  const [conjuntosExpandidos, setConjuntosExpandidos] = useState<Record<string, boolean>>({});
   const [visualMarks, setVisualMarks] = useState<Record<string, 'OK' | 'DUVIDA'>>({});
   const [highlightPendId, setHighlightPendId] = useState<string | null>(null);
 
@@ -171,6 +172,7 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
       setVisualMarks({});
       setNovasGerais([]);
       setGruposAbertos({});
+      setConjuntosExpandidos({});
     } catch (err) {
       setError(traduzirErroAmigavel(err));
       setDados(null);
@@ -1245,97 +1247,139 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
                                 </div>
                               </div>
 
-                              {/* Componentes vinculados ao conjunto */}
-                              {filhos.length > 0 && (
-                                <div className="mt-2 pl-3 sm:pl-4 border-l-2 border-[#d4deda] space-y-2">
-                                  {filhos.map((filho) => {
-                                    const fPend = pendentePorItem.get(filho.id);
-                                    const fDraft = mudancas[filho.id];
-                                    const fObs = observacaoParaExibir(filho);
-                                    const fMark = visualMarks[filho.id];
-                                    return (
-                                      <div
-                                        key={filho.id}
-                                        className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-[#f4f7f5]/70 rounded-lg p-2.5 text-xs"
-                                      >
-                                        <div>
-                                          <p
-                                            className={
-                                              fMark === 'OK'
-                                                ? 'font-extrabold text-[#1c7c4d]'
-                                                : fMark === 'DUVIDA'
-                                                  ? 'font-extrabold text-[#a62626]'
-                                                  : 'font-semibold text-[#14221f]'
-                                            }
-                                          >
-                                            ↳ {tituloExibicao(filho)}
-                                            {filho.tipoControle === 'CONSUMO' ? ' (CONSUMO)' : ''}
-                                          </p>
-                                          {fObs && <p className="text-[#27564d]">Obs. oficial: {fObs}</p>}
-                                        </div>
-                                        <div className="flex flex-wrap items-center gap-1.5">
-                                          <button
-                                            type="button"
-                                            onClick={() => toggleVisualMark(filho.id, 'OK')}
-                                            aria-label={`Marcar ${filho.nome} em verde`}
-                                            className={`w-8 h-8 rounded-lg border inline-flex items-center justify-center ${
-                                              fMark === 'OK'
-                                                ? 'bg-emerald-50 border-[#1c7c4d] text-[#1c7c4d]'
-                                                : 'bg-white border-[#d4deda] text-[#1c7c4d]'
-                                            }`}
-                                          >
-                                            <Check className="w-3.5 h-3.5 stroke-[2.75]" />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => toggleVisualMark(filho.id, 'DUVIDA')}
-                                            aria-label={`Marcar ${filho.nome} em vermelho`}
-                                            className={`w-8 h-8 rounded-lg border inline-flex items-center justify-center ${
-                                              fMark === 'DUVIDA'
-                                                ? 'bg-red-50 border-[#a62626] text-[#a62626]'
-                                                : 'bg-white border-[#d4deda] text-[#a62626]'
-                                            }`}
-                                          >
-                                            <HelpCircle className="w-3.5 h-3.5 stroke-[2.5]" />
-                                          </button>
-                                          {filho.fotoOficialId && (
-                                            <button
-                                              type="button"
-                                              onClick={() => abrirFotoOficial(filho)}
-                                              className="min-h-[34px] rounded border border-[#d4deda] bg-white px-2 text-xs"
-                                            >
-                                              Foto oficial
-                                            </button>
-                                          )}
-                                          {fPend ? (
-                                            <button
-                                              type="button"
-                                              onClick={() => scrollToPendencia(fPend.id)}
-                                              className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 hover:bg-red-100 px-2.5 text-xs font-semibold text-[#a62626]"
-                                            >
-                                              <ArrowUp className="w-3 h-3" />
-                                              Ver pendência aberta
-                                            </button>
-                                          ) : (
-                                            <button
-                                              type="button"
-                                              onClick={() => abrirModalAlteracao(filho)}
-                                              disabled={!dados.disponivel}
-                                              className={`min-h-[34px] rounded-lg border px-2.5 font-semibold ${
-                                                fDraft
-                                                  ? 'bg-[#9e5a08] text-white border-[#9e5a08]'
-                                                  : 'bg-[#e9f1ee] text-[#1b3d37] border-[#27564d]/30'
-                                              }`}
-                                            >
-                                              {fDraft ? 'Alteração marcada' : '+ Alteração'}
-                                            </button>
-                                          )}
-                                        </div>
+                              {/* Componentes e itens vinculados ao conjunto (recolhido por padrão) */}
+                              {((Array.isArray(it.componentesConjunto) && it.componentesConjunto.length > 0) || filhos.length > 0) && (() => {
+                                const totalComp = (Array.isArray(it.componentesConjunto) ? it.componentesConjunto.length : 0) + filhos.length;
+                                const expandido = conjuntosExpandidos[it.id] === true;
+                                return (
+                                  <div className="mt-2 space-y-2">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setConjuntosExpandidos((prev) => ({
+                                          ...prev,
+                                          [it.id]: !(prev[it.id] === true),
+                                        }))
+                                      }
+                                      className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[#d4deda] bg-[#f4f7f5] hover:bg-[#e6efec] px-3 text-xs font-semibold text-[#1b3d37] transition-colors"
+                                    >
+                                      {expandido ? (
+                                        <>
+                                          <ChevronDown className="w-3.5 h-3.5" />
+                                          Ocultar componentes do conjunto ({totalComp})
+                                        </>
+                                      ) : (
+                                        <>
+                                          <ChevronRight className="w-3.5 h-3.5" />
+                                          Ver componentes do conjunto ({totalComp})
+                                        </>
+                                      )}
+                                    </button>
+
+                                    {expandido && (
+                                      <div className="space-y-2 pl-2">
+                                        {Array.isArray(it.componentesConjunto) && it.componentesConjunto.length > 0 && (
+                                          <ul className="text-xs text-[#556b65] pl-3 border-l-2 border-[#d4deda] space-y-0.5 bg-[#f4f7f5]/50 p-2 rounded">
+                                            {it.componentesConjunto.map((txt, cidx) => (
+                                              <li key={cidx}>{txt}</li>
+                                            ))}
+                                          </ul>
+                                        )}
+                                        {filhos.length > 0 && (
+                                          <div className="pl-3 sm:pl-4 border-l-2 border-[#d4deda] space-y-2">
+                                            {filhos.map((filho) => {
+                                              const fPend = pendentePorItem.get(filho.id);
+                                              const fDraft = mudancas[filho.id];
+                                              const fObs = observacaoParaExibir(filho);
+                                              const fMark = visualMarks[filho.id];
+                                              return (
+                                                <div
+                                                  key={filho.id}
+                                                  className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-[#f4f7f5]/70 rounded-lg p-2.5 text-xs"
+                                                >
+                                                  <div>
+                                                    <p
+                                                      className={
+                                                        fMark === 'OK'
+                                                          ? 'font-extrabold text-[#1c7c4d]'
+                                                          : fMark === 'DUVIDA'
+                                                            ? 'font-extrabold text-[#a62626]'
+                                                            : 'font-semibold text-[#14221f]'
+                                                      }
+                                                    >
+                                                      ↳ {tituloExibicao(filho)}
+                                                      {filho.tipoControle === 'CONSUMO' ? ' (CONSUMO)' : ''}
+                                                    </p>
+                                                    {fObs && <p className="text-[#27564d]">Obs. oficial: {fObs}</p>}
+                                                  </div>
+                                                  <div className="flex flex-wrap items-center gap-1.5">
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => toggleVisualMark(filho.id, 'OK')}
+                                                      aria-label={`Marcar ${filho.nome} em verde`}
+                                                      className={`w-8 h-8 rounded-lg border inline-flex items-center justify-center ${
+                                                        fMark === 'OK'
+                                                          ? 'bg-emerald-50 border-[#1c7c4d] text-[#1c7c4d]'
+                                                          : 'bg-white border-[#d4deda] text-[#1c7c4d]'
+                                                      }`}
+                                                    >
+                                                      <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+                                                    </button>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => toggleVisualMark(filho.id, 'DUVIDA')}
+                                                      aria-label={`Marcar ${filho.nome} em vermelho`}
+                                                      className={`w-8 h-8 rounded-lg border inline-flex items-center justify-center ${
+                                                        fMark === 'DUVIDA'
+                                                          ? 'bg-red-50 border-[#a62626] text-[#a62626]'
+                                                          : 'bg-white border-[#d4deda] text-[#a62626]'
+                                                      }`}
+                                                    >
+                                                      <HelpCircle className="w-3.5 h-3.5 stroke-[2.5]" />
+                                                    </button>
+                                                    {filho.fotoOficialId && (
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => abrirFotoOficial(filho)}
+                                                        className="min-h-[34px] rounded border border-[#d4deda] bg-white px-2 text-xs"
+                                                      >
+                                                        Foto oficial
+                                                      </button>
+                                                    )}
+                                                    {fPend ? (
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => scrollToPendencia(fPend.id)}
+                                                        className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 hover:bg-red-100 px-2.5 text-xs font-semibold text-[#a62626]"
+                                                      >
+                                                        <ArrowUp className="w-3 h-3" />
+                                                        Ver pendência aberta
+                                                      </button>
+                                                    ) : (
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => abrirModalAlteracao(filho)}
+                                                        disabled={!dados.disponivel}
+                                                        className={`min-h-[34px] rounded-lg border px-2.5 font-semibold ${
+                                                          fDraft
+                                                            ? 'bg-[#9e5a08] text-white border-[#9e5a08]'
+                                                            : 'bg-[#e9f1ee] text-[#1b3d37] border-[#27564d]/30'
+                                                        }`}
+                                                      >
+                                                        {fDraft ? 'Alteração marcada' : '+ Alteração'}
+                                                      </button>
+                                                    )}
+                                                  </div>
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        )}
                                       </div>
-                                    );
-                                  })}
-                                </div>
-                              )}
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           );
                         })}
