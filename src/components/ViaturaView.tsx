@@ -53,7 +53,14 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
 
   const [excecoes, setExcecoes] = useState<Record<string, ExcecaoVtrDraft>>({});
   const [confirmacoes, setConfirmacoes] = useState<
-    Record<string, { resultado: 'PERMANECE' | 'MUDOU' | 'SOLUCAO_INFORMADA' | ''; observacao: string }>
+    Record<
+      string,
+      {
+        resultado: 'PERMANECE' | 'MUDOU' | 'SOLUCAO_INFORMADA' | '';
+        observacao: string;
+        fotos: { nome: string; dataUrl: string }[];
+      }
+    >
   >({});
 
   const [geraisExistentes, setGeraisExistentes] = useState<
@@ -99,7 +106,7 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
     const pends = inicio.pendentes[unidadeSelecionada] || [];
     const initConf: typeof confirmacoes = {};
     pends.forEach((p) => {
-      initConf[p.id] = { resultado: 'PERMANECE', observacao: '' };
+      initConf[p.id] = { resultado: 'PERMANECE', observacao: '', fotos: [] };
     });
     setConfirmacoes(initConf);
 
@@ -115,13 +122,23 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
     setHodometro('');
   }, [inicio, unidadeSelecionada]);
 
+  const contarTotalFotosViatura = () => {
+    const qtdEx = Object.values(excecoes).reduce((s, x) => s + x.fotos.length, 0);
+    const qtdConf = Object.values(confirmacoes).reduce((s, c) => s + (c.fotos?.length || 0), 0);
+    return qtdEx + qtdConf;
+  };
+
   const handleFotoUpload = async (itemId: string, files: FileList | null) => {
     if (!files || !files.length) return;
-    const total = Object.values(excecoes).reduce((s, x) => s + x.fotos.length, 0);
-    if (total + files.length > 6) {
-      setError('Máximo de 6 fotografias por recebimento de viatura.');
+    if ((excecoes[itemId]?.fotos?.length || 0) + files.length > 6) {
+      setError('Máximo de 6 fotografias por item da viatura.');
       return;
     }
+    if (contarTotalFotosViatura() + files.length > 8) {
+      setError('Máximo de 8 fotografias no total por recebimento de viatura.');
+      return;
+    }
+    setError('');
     try {
       const lista: { nome: string; dataUrl: string }[] = [];
       for (const f of Array.from(files)) {
@@ -135,6 +152,39 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
           fotos: [...(prev[itemId]?.fotos || []), ...lista].slice(0, 6),
         },
       }));
+    } catch (err) {
+      setError(traduzirErroAmigavel(err));
+    }
+  };
+
+  const handleFotoConfirmacaoUpload = async (pendId: string, files: FileList | null) => {
+    if (!files || !files.length) return;
+    const atual = confirmacoes[pendId] || { resultado: 'PERMANECE', observacao: '', fotos: [] };
+    if ((atual.fotos?.length || 0) + files.length > 6) {
+      setError('Máximo de 6 fotografias por avaria em acompanhamento.');
+      return;
+    }
+    if (contarTotalFotosViatura() + files.length > 8) {
+      setError('Máximo de 8 fotografias no total por recebimento de viatura.');
+      return;
+    }
+    setError('');
+    try {
+      const lista: { nome: string; dataUrl: string }[] = [];
+      for (const f of Array.from(files)) {
+        const { dataUrl } = await comprimirFotoParaDataUrl(f);
+        lista.push({ nome: f.name, dataUrl });
+      }
+      setConfirmacoes((prev) => {
+        const base = prev[pendId] || { resultado: 'PERMANECE', observacao: '', fotos: [] };
+        return {
+          ...prev,
+          [pendId]: {
+            ...base,
+            fotos: [...(base.fotos || []), ...lista].slice(0, 6),
+          },
+        };
+      });
     } catch (err) {
       setError(traduzirErroAmigavel(err));
     }
@@ -219,11 +269,12 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
           fotos: ex.fotos,
         })),
         confirmacoes: pends.map((p) => {
-          const c = confirmacoes[p.id] || { resultado: 'PERMANECE', observacao: '' };
+          const c = confirmacoes[p.id] || { resultado: 'PERMANECE', observacao: '', fotos: [] };
           return {
             id: p.id,
             resultado: (c.resultado || 'PERMANECE') as 'PERMANECE' | 'MUDOU' | 'SOLUCAO_INFORMADA',
             observacao: c.observacao,
+            fotos: c.fotos || [],
           };
         }),
         gerais: geraisPayload,
@@ -392,7 +443,9 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
                 1. Avarias em Acompanhamento ({pendsVtr.length})
               </h3>
               {pendsVtr.map((p) => {
-                const c = confirmacoes[p.id] || { resultado: '', observacao: '' };
+                const c = confirmacoes[p.id] || { resultado: 'PERMANECE', observacao: '', fotos: [] };
+                const resultadoAtual = c.resultado || 'PERMANECE';
+                const textoAnterior = p.descricaoAtual || p.descricao || '';
                 const itemRef = itensVtr.find((i) => i.id === p.itemId);
                 const highlighted = highlightPendId === p.id;
                 return (
@@ -408,7 +461,7 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
                         <p className="font-bold text-sm text-[#14221f]">
                           {nomeItemViaturaLimpo(itemRef?.nome || p.itemId)}
                         </p>
-                        <p className="text-sm text-[#14221f] mt-0.5">
+                        <p className="text-sm text-[#14221f] mt-0.5 whitespace-pre-line">
                           <span className="font-semibold text-[#9e5a08]">Alteração:</span> {p.descricaoAtual}
                         </p>
                         <p className="text-xs text-[#556b65] mt-0.5">Registrada em {fmtDataHora(p.quando)}</p>
@@ -432,13 +485,29 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
 
                     <div className="pt-1">
                       <select
-                        value={c.resultado || 'PERMANECE'}
-                        onChange={(e) =>
-                          setConfirmacoes((prev) => ({
-                            ...prev,
-                            [p.id]: { ...c, resultado: e.target.value as 'PERMANECE' | 'MUDOU' | 'SOLUCAO_INFORMADA' },
-                          }))
-                        }
+                        value={resultadoAtual}
+                        onChange={(e) => {
+                          const novoRes = e.target.value as 'PERMANECE' | 'MUDOU' | 'SOLUCAO_INFORMADA';
+                          setConfirmacoes((prev) => {
+                            const base = prev[p.id] || { resultado: 'PERMANECE', observacao: '', fotos: [] };
+                            let novaObs = base.observacao;
+                            if (novoRes === 'MUDOU') {
+                              if (!base.observacao.trim() || !base.resultado || base.resultado === 'PERMANECE') {
+                                novaObs = textoAnterior;
+                              }
+                            } else if (novoRes === 'PERMANECE') {
+                              novaObs = '';
+                            } else if (novoRes === 'SOLUCAO_INFORMADA') {
+                              if (base.observacao.trim() === textoAnterior.trim()) {
+                                novaObs = '';
+                              }
+                            }
+                            return {
+                              ...prev,
+                              [p.id]: { ...base, resultado: novoRes, observacao: novaObs },
+                            };
+                          });
+                        }}
                         className="w-full sm:w-72 min-h-[44px] rounded-lg border border-[#d4deda] bg-white px-3 text-sm font-semibold text-[#14221f]"
                       >
                         <option value="PERMANECE">Permanece igual</option>
@@ -447,20 +516,80 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
                       </select>
                     </div>
 
-                    {c.resultado && c.resultado !== 'PERMANECE' && (
-                      <input
-                        type="text"
+                    {resultadoAtual !== 'PERMANECE' && (
+                      <textarea
+                        rows={3}
                         maxLength={500}
                         value={c.observacao}
                         onChange={(e) =>
-                          setConfirmacoes((prev) => ({
-                            ...prev,
-                            [p.id]: { ...c, observacao: e.target.value },
-                          }))
+                          setConfirmacoes((prev) => {
+                            const base = prev[p.id] || { resultado: resultadoAtual, observacao: '', fotos: [] };
+                            return { ...prev, [p.id]: { ...base, observacao: e.target.value } };
+                          })
                         }
-                        placeholder="Descreva a atualização ou solução..."
-                        className="w-full min-h-[44px] rounded-lg border border-[#d4deda] bg-white px-3 text-sm"
+                        placeholder={
+                          resultadoAtual === 'SOLUCAO_INFORMADA'
+                            ? 'Descreva a solução realizada...'
+                            : 'O texto anterior foi copiado abaixo; pule uma linha para acrescentar a nova situação...'
+                        }
+                        className="w-full rounded-lg border border-[#d4deda] bg-white p-2.5 text-sm"
                       />
+                    )}
+
+                    {resultadoAtual !== 'SOLUCAO_INFORMADA' && (
+                      <div className="space-y-2 pt-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-[#d4deda] bg-white hover:bg-[#f4f7f5] px-3 text-xs font-semibold text-[#14221f] cursor-pointer">
+                            <Camera className="w-4 h-4 text-[#27564d]" />
+                            Anexar foto ({(c.fotos || []).length})
+                            <input
+                              type="file"
+                              accept="image/*"
+                              multiple
+                              className="hidden"
+                              onChange={(e) => {
+                                handleFotoConfirmacaoUpload(p.id, e.target.files);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                          <span className="text-[11px] text-[#556b65]">
+                            Opcional: registre foto atual mesmo que permaneça igual ou mude a situação.
+                          </span>
+                        </div>
+                        {(c.fotos || []).length > 0 && (
+                          <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                            {(c.fotos || []).map((f, idx) => (
+                              <div key={idx} className="relative border border-[#d4deda] rounded-lg overflow-hidden bg-white">
+                                <img src={f.dataUrl} alt={f.nome} className="w-full h-20 object-cover" />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setConfirmacoes((prev) => {
+                                      const base = prev[p.id] || {
+                                        resultado: resultadoAtual,
+                                        observacao: '',
+                                        fotos: [],
+                                      };
+                                      return {
+                                        ...prev,
+                                        [p.id]: {
+                                          ...base,
+                                          fotos: (base.fotos || []).filter((_, i) => i !== idx),
+                                        },
+                                      };
+                                    })
+                                  }
+                                  className="absolute top-1 right-1 bg-black/70 text-white rounded p-1"
+                                  aria-label="Remover foto"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
                 );

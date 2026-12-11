@@ -17,6 +17,7 @@ import {
   intervaloUtcDiaBrt,
   itemAtivo,
   p057DepoisMarco,
+  sanitizeFirestoreData,
   sha256Hex,
   tituloExibicao,
   VIATURA_ITENS_PADRAO,
@@ -201,6 +202,7 @@ export interface EnviarMateriaisPayload {
     resultado: 'IGUAL' | 'MUDOU' | 'RESOLVIDA';
     quantidade?: number | string;
     observacao?: string;
+    fotos?: { nome?: string; dataUrl: string }[];
   }[];
   gerais: GeralAcaoInput[];
 }
@@ -250,6 +252,7 @@ export interface EnviarViaturaPayload {
     id: string;
     resultado: 'PERMANECE' | 'MUDOU' | 'SOLUCAO_INFORMADA';
     observacao?: string;
+    fotos?: { nome?: string; dataUrl: string }[];
   }[];
   gerais: GeralAcaoInput[];
 }
@@ -767,9 +770,10 @@ export async function enviarRecebimentoMateriais(
   if (mudancas.length > 15) {
     throw new Error('Máximo de 15 novas alterações por recebimento.');
   }
-  const totalFotos = mudancas.reduce((sum, m) => sum + (m.fotos?.length || 0), 0);
-  if (totalFotos > 6) {
-    throw new Error('Máximo de 6 fotos por recebimento.');
+  const fotosMudancas = mudancas.reduce((sum, m) => sum + (m.fotos?.length || 0), 0);
+  const fotosVerificacoes = verificacoes.reduce((sum, v) => sum + (v.fotos?.length || 0), 0);
+  if (fotosMudancas + fotosVerificacoes > 8) {
+    throw new Error('Máximo de 8 fotos por recebimento.');
   }
 
   const seenItems = new Set<string>();
@@ -800,6 +804,14 @@ export async function enviarRecebimentoMateriais(
     }
     if (v.resultado !== 'IGUAL') {
       validarTexto(v.observacao, 800, true, 'observação da pendência');
+    }
+    if (v.fotos && v.fotos.length > 6) {
+      throw new Error('Máximo de 6 fotos por pendência.');
+    }
+    for (const f of v.fotos || []) {
+      if (!f.dataUrl.startsWith('data:image/jpeg;base64,') || f.dataUrl.length > 900_000) {
+        throw new Error('Foto inválida ou maior que o limite permitido (JPEG até 880 KB).');
+      }
     }
   }
 
@@ -950,23 +962,47 @@ export async function enviarRecebimentoMateriais(
     const verId = `VER-${hash.slice(0, 20).toUpperCase()}`;
     const qtd = v.resultado === 'MUDOU' ? String(validarNumero(v.quantidade, true)) : '';
     const obs = v.resultado !== 'IGUAL' ? validarTexto(v.observacao, 800, true) : '';
-
-    batch.set(doc(db, 'verificacoes', verId), {
-      id: verId,
-      recebimento_id: recId,
-      alteracao_id: v.id,
-      resultado: v.resultado,
-      quantidade_encontrada: qtd,
-      observacao: obs,
-      criado_em: agora,
-    });
-
     const ant = pendentesAbertas.find((p) => p.id === v.id)!;
+
+    const novasFotosRefs: { id: string; nome: string; origem: 'NOVO_UPLOAD' }[] = [];
+    if (v.resultado !== 'RESOLVIDA' && Array.isArray(v.fotos) && v.fotos.length > 0) {
+      v.fotos.forEach((f, idx) => {
+        const fId = `${verId}-IMG${idx + 1}`;
+        novasFotosRefs.push({ id: fId, nome: fId + '.jpg', origem: 'NOVO_UPLOAD' });
+        const anexo: AnexoRecord = {
+          id: fId,
+          referencia_id: ant.id,
+          nome: fId + '.jpg',
+          criado_em: agora,
+          origem: 'NOVO_UPLOAD',
+          data_url: f.dataUrl,
+        };
+        batch.set(doc(db, 'anexos', fId), anexo);
+      });
+    }
+
+    batch.set(
+      doc(db, 'verificacoes', verId),
+      sanitizeFirestoreData({
+        id: verId,
+        recebimento_id: recId,
+        alteracao_id: v.id,
+        resultado: v.resultado,
+        quantidade_encontrada: qtd,
+        observacao: obs,
+        criado_em: agora,
+        ...(novasFotosRefs.length > 0 ? { fotos: novasFotosRefs } : {}),
+      })
+    );
+
     const altPatch: Partial<AlteracaoMaterialRecord> = {
       ultima_verificacao_em: agora,
       ultimo_resultado: v.resultado,
       verificacoes_count: Number(ant.verificacoes_count || 0) + 1,
     };
+    if (novasFotosRefs.length > 0) {
+      altPatch.fotos = [...(ant.fotos || []), ...novasFotosRefs].slice(-20);
+    }
     if (v.resultado === 'MUDOU') {
       altPatch.ultima_observacao = obs;
       if (qtd !== '') altPatch.ultima_quantidade = qtd;
@@ -985,7 +1021,7 @@ export async function enviarRecebimentoMateriais(
         detalhes: { unidade: unit.id, observacao: obs },
       });
     }
-    batch.update(doc(db, 'alteracoes', v.id), altPatch);
+    batch.update(doc(db, 'alteracoes', v.id), sanitizeFirestoreData(altPatch));
   }
 
   for (let idx = 0; idx < gerais.length; idx++) {
@@ -1426,9 +1462,10 @@ export async function enviarRecebimentoViatura(
       }
     }
   }
-  if (totalFotos > 6) throw new Error('Máximo de 6 fotografias por recebimento.');
+  if (totalFotos > 8) throw new Error('Máximo de 8 fotografias por recebimento.');
 
   const confVistos = new Set<string>();
+  let totalFotosConf = 0;
   for (const c of confs) {
     if (confVistos.has(c.id) || !['PERMANECE', 'MUDOU', 'SOLUCAO_INFORMADA'].includes(c.resultado)) {
       throw new Error('Confirmação inválida ou duplicada.');
@@ -1437,6 +1474,16 @@ export async function enviarRecebimentoViatura(
     if (c.resultado !== 'PERMANECE') {
       validarTexto(c.observacao, 500, true, 'observação da ocorrência');
     }
+    if (c.fotos && c.fotos.length > 6) throw new Error('Máximo de 6 fotos por ocorrência.');
+    totalFotosConf += c.fotos?.length || 0;
+    for (const f of c.fotos || []) {
+      if (!f.dataUrl.startsWith('data:image/jpeg;base64,') || f.dataUrl.length > 900_000) {
+        throw new Error('Foto inválida ou maior que o limite permitido.');
+      }
+    }
+  }
+  if (totalFotos + totalFotosConf > 8) {
+    throw new Error('Máximo de 8 fotografias por recebimento.');
   }
 
   const existentesChave = await lerColecaoPorCampo<RecebimentoRecord>(
@@ -1556,21 +1603,45 @@ export async function enviarRecebimentoViatura(
   for (const c of finalConfs) {
     const aid = `AVI-${(await sha256Hex(`${chave}|${c.id}`)).slice(0, 20).toUpperCase()}`;
     const obs = c.resultado !== 'PERMANECE' ? validarTexto(c.observacao, 500, true) : '';
-    batch.set(doc(db, 'viatura_acompanhamentos', aid), {
-      id: aid,
-      recebimento_id: recId,
-      ocorrencia_id: c.id,
-      resultado: c.resultado,
-      observacao: obs,
-      criado_em: agora,
-    });
-
     const ant = atuaisAbertas.find((o) => o.id === c.id)!;
+
+    const novasFotosRefs: { id: string; nome: string; origem: 'NOVO_UPLOAD' }[] = [];
+    if (c.resultado !== 'SOLUCAO_INFORMADA' && Array.isArray(c.fotos) && c.fotos.length > 0) {
+      c.fotos.forEach((f, idx) => {
+        const fId = `${aid}-F${idx + 1}`;
+        novasFotosRefs.push({ id: fId, nome: fId + '.jpg', origem: 'NOVO_UPLOAD' });
+        batch.set(doc(db, 'viatura_anexos', fId), {
+          id: fId,
+          referencia_id: ant.id,
+          nome: fId + '.jpg',
+          criado_em: agora,
+          origem: 'NOVO_UPLOAD',
+          data_url: f.dataUrl,
+        });
+      });
+    }
+
+    batch.set(
+      doc(db, 'viatura_acompanhamentos', aid),
+      sanitizeFirestoreData({
+        id: aid,
+        recebimento_id: recId,
+        ocorrencia_id: c.id,
+        resultado: c.resultado,
+        observacao: obs,
+        criado_em: agora,
+        ...(novasFotosRefs.length > 0 ? { fotos: novasFotosRefs } : {}),
+      })
+    );
+
     const ocoPatch: Partial<ViaturaOcorrenciaRecord> = {
       ultima_confirmacao_em: agora,
       ultima_confirmacao_resultado: c.resultado,
       acompanhamentos_count: Number(ant.acompanhamentos_count || 0) + 1,
     };
+    if (novasFotosRefs.length > 0) {
+      ocoPatch.fotos = [...(ant.fotos || []), ...novasFotosRefs].slice(-20);
+    }
     if (c.resultado === 'MUDOU') {
       ocoPatch.ultima_confirmacao_obs = obs;
     }
@@ -1591,7 +1662,7 @@ export async function enviarRecebimentoViatura(
         detalhes: { unidade: unit.id, observacao: obs },
       });
     }
-    batch.update(doc(db, 'viatura_ocorrencias', c.id), ocoPatch);
+    batch.update(doc(db, 'viatura_ocorrencias', c.id), sanitizeFirestoreData(ocoPatch));
   }
 
   for (let idx = 0; idx < gerais.length; idx++) {

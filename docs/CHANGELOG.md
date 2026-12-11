@@ -1,5 +1,15 @@
 # CHANGELOG.md - Registro de Alterações
 
+## [1.1.2] - 2026-12-11
+### Corrigido e Adicionado
+- **Correção crítica no Admin (WriteBatch `undefined`)**: corrigido erro `Unsupported field value: undefined (found in field detalhes.antes.condicao)` ao aprovar e publicar alterações de materiais no painel administrativo, aplicando valores padrão seguros e sanitização recursiva (`sanitizeFirestoreData`) nas gravações do Firestore.
+- **Fotos na Seção 1 (Pendências Anteriores)**: em **Recebimento de Materiais** e **Conferência de Viaturas**, agora é possível anexar fotos nas opções *"Permanece igual"* e *"Mudou situação"*, integradas às evidências das pendências e ao relatório.
+- **Cópia automática em *"Mudou situação"***: ao selecionar *"Mudou situação"* em Materiais ou Viaturas, o texto anterior da pendência é copiado automaticamente para um campo multilinha (`textarea`) para agilizar acréscimos em nova linha.
+- **Edição de Observações Oficiais Pós-Aprovação e Gerenciamento Avançado**:
+  - Na aba **Pendências**, adicionado seletor para mover compartimento, limpar observação oficial (problema solucionado), desativar item no mapa e campos multilinha.
+  - Na aba **Catálogo, Viaturas & Obs.**, agora é possível editar ou limpar observações oficiais e condição de materiais já aprovados, bem como gerenciar observações oficiais do checklist de cada viatura.
+- **Relatório Administrativo por Período (90 dias)**: ampliado para consultar e imprimir todas as movimentações do sistema no período (recebimentos com hodômetro, alterações/gerais, conferências de pendências com fotos, movimentações temporárias com itens, mudanças de situação, lacres, transferências definitivas e auditoria/manutenção), mantendo acautelamentos excluídos conforme regra operacional.
+
 ## [1.1.1] - 2026-12-11
 ### Corrigido e Aprimorado
 - **Conferência de Viaturas**: corrigido o envio de viaturas para aceitar automaticamente as pendências ativas com valor padrão *"Permanece igual"* sem exigir cliques manuais em cada item, e declaração de conferência já marcada por padrão.

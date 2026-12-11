@@ -149,6 +149,7 @@ export interface VerificacaoMaterialRecord {
   quantidade_encontrada?: string;
   observacao?: string;
   criado_em: string;
+  fotos?: FotoRef[];
 }
 
 export interface AnexoRecord {
@@ -196,6 +197,7 @@ export interface ViaturaAcompRecord {
   resultado: 'PERMANECE' | 'MUDOU' | 'SOLUCAO_INFORMADA';
   observacao?: string;
   criado_em: string;
+  fotos?: FotoRef[];
 }
 
 export interface GeralRecord {

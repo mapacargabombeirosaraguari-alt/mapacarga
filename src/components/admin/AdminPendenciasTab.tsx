@@ -35,6 +35,9 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
   // Drafts editáveis por pendência de material
   const [matDesc, setMatDesc] = useState<Record<string, string>>({});
   const [matQty, setMatQty] = useState<Record<string, string>>({});
+  const [matGrupo, setMatGrupo] = useState<Record<string, string>>({});
+  const [matLimparObs, setMatLimparObs] = useState<Record<string, boolean>>({});
+  const [matDesativar, setMatDesativar] = useState<Record<string, boolean>>({});
 
   // Drafts editáveis por pendência de viatura
   const [vtrDesc, setVtrDesc] = useState<Record<string, string>>({});
@@ -60,12 +63,21 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
   useEffect(() => {
     const md: Record<string, string> = {};
     const mq: Record<string, string> = {};
+    const mg: Record<string, string> = {};
+    const ml: Record<string, boolean> = {};
+    const mdes: Record<string, boolean> = {};
     painel.pendentesMateriais.forEach((m) => {
       md[m.id] = m.descricaoRecente || m.descricao;
       mq[m.id] = m.quantidadeRecente || m.quantidade;
+      mg[m.id] = m.grupo || '';
+      ml[m.id] = false;
+      mdes[m.id] = false;
     });
     setMatDesc(md);
     setMatQty(mq);
+    setMatGrupo(mg);
+    setMatLimparObs(ml);
+    setMatDesativar(mdes);
 
     const vd: Record<string, string> = {};
     const ve: Record<string, boolean> = {};
@@ -112,6 +124,9 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
         descricao: matDesc[m.id] ?? '',
         quantidade: m.tipo === 'QUANTIDADE' ? matQty[m.id] : undefined,
         atualizadoEm: m.atualizadoEm,
+        grupo: matGrupo[m.id] || undefined,
+        limparObservacao: matLimparObs[m.id] === true,
+        desativarItem: matDesativar[m.id] === true,
       });
       setFeedback(`Alteração aprovada e publicada na versão #${res.numero} de ${m.unidadeNome || m.unidade}.`);
       await onRefresh();
@@ -304,15 +319,21 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
                   </div>
                 </div>
 
+                {m.observacaoOficialAtual && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-lg p-2.5 text-xs text-[#14221f] whitespace-pre-line">
+                    <strong>Observação oficial vigente no mapa:</strong> {m.observacaoOficialAtual}
+                  </div>
+                )}
+
                 <div className="bg-[#f4f7f5] border border-[#d4deda] rounded-lg p-3 text-sm space-y-1">
-                  <p className="text-[#14221f]">
+                  <p className="text-[#14221f] whitespace-pre-line">
                     <strong>Relato inicial:</strong> {m.descricao}
                     {m.tipo === 'QUANTIDADE' && m.quantidade !== '' && (
                       <span className="font-mono-num"> (Qtd encontrada: {m.quantidade})</span>
                     )}
                   </p>
                   {m.descricaoRecente && (
-                    <p className="text-[#9e5a08]">
+                    <p className="text-[#9e5a08] whitespace-pre-line">
                       <strong>Atualização mais recente:</strong> {m.descricaoRecente}
                       {m.tipo === 'QUANTIDADE' && m.quantidadeRecente !== '' && (
                         <span className="font-mono-num"> (Qtd: {m.quantidadeRecente})</span>
@@ -362,16 +383,70 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
                   )}
                   <div className={m.tipo === 'QUANTIDADE' ? 'md:col-span-3' : 'md:col-span-4'}>
                     <label className="block text-xs font-semibold text-[#14221f] mb-1">
-                      Observação oficial no mapa {m.tipo === 'QUANTIDADE' ? '(opcional)' : '(obrigatória)'}
+                      Mover para outro compartimento nesta viatura/setor (opcional)
                     </label>
-                    <input
-                      type="text"
+                    <select
+                      value={matGrupo[m.id] ?? m.grupo ?? ''}
+                      onChange={(e) => setMatGrupo({ ...matGrupo, [m.id]: e.target.value })}
+                      className="w-full min-h-[42px] rounded-lg border border-[#d4deda] bg-white px-3 text-sm"
+                    >
+                      {[
+                        ...new Set([
+                          ...(m.grupo ? [m.grupo] : []),
+                          ...(painel.gruposPorUnidade?.[m.unidade] || []),
+                        ]),
+                      ].map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="md:col-span-4">
+                    <label className="block text-xs font-semibold text-[#14221f] mb-1">
+                      Observação oficial no mapa{' '}
+                      {m.tipo === 'QUANTIDADE' || matLimparObs[m.id] || matDesativar[m.id]
+                        ? '(opcional)'
+                        : '(obrigatória)'}
+                    </label>
+                    <textarea
+                      rows={3}
                       maxLength={800}
+                      disabled={matLimparObs[m.id] === true}
                       value={matDesc[m.id] ?? ''}
                       onChange={(e) => setMatDesc({ ...matDesc, [m.id]: e.target.value })}
-                      className="w-full min-h-[42px] rounded-lg border border-[#d4deda] px-3 text-sm"
+                      placeholder="Texto oficial que aparecerá aos militares no recebimento..."
+                      className="w-full rounded-lg border border-[#d4deda] p-2.5 text-sm disabled:bg-[#f4f7f5]"
                     />
                   </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap gap-4 text-xs text-[#14221f]">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={matLimparObs[m.id] === true}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setMatLimparObs({ ...matLimparObs, [m.id]: checked });
+                          if (checked) setMatDesc({ ...matDesc, [m.id]: '' });
+                        }}
+                      />
+                      Problema solucionado / limpar observação oficial
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-[#a62626]">
+                      <input
+                        type="checkbox"
+                        checked={matDesativar[m.id] === true}
+                        onChange={(e) => setMatDesativar({ ...matDesativar, [m.id]: e.target.checked })}
+                      />
+                      Desativar este item no mapa oficial
+                    </label>
+                  </div>
+                  <span className="text-[11px] text-[#556b65]">
+                    Para transferir definitivamente para outra viatura/setor, use a aba Unidades, Efetivo & Transferências.
+                  </span>
                 </div>
 
                 <div className="flex flex-wrap gap-2 justify-end pt-1">
@@ -488,14 +563,14 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
                   <label className="block text-xs font-semibold text-[#14221f]">
                     Observação oficial para o checklist da viatura
                   </label>
-                  <input
-                    type="text"
+                  <textarea
+                    rows={3}
                     maxLength={500}
                     disabled={vtrEncerrar[v.id] === true}
                     value={vtrDesc[v.id] ?? ''}
                     onChange={(e) => setVtrDesc({ ...vtrDesc, [v.id]: e.target.value })}
                     placeholder="Texto oficial visível no checklist"
-                    className="w-full min-h-[42px] rounded-lg border border-[#d4deda] px-3 text-sm disabled:bg-[#f4f7f5]"
+                    className="w-full rounded-lg border border-[#d4deda] p-2.5 text-sm disabled:bg-[#f4f7f5]"
                   />
 
                   {v.observacaoAtual && (

@@ -144,7 +144,8 @@
         "resultado": { "type": "string", "enum": ["IGUAL", "MUDOU", "RESOLVIDA"] },
         "quantidade_encontrada": { "type": "string", "maxLength": 20 },
         "observacao": { "type": "string", "maxLength": 800 },
-        "criado_em": { "type": "string", "maxLength": 40 }
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "fotos": { "type": "array" }
       },
       "required": ["id", "recebimento_id", "alteracao_id", "resultado", "criado_em"]
     },
@@ -211,7 +212,8 @@
         "ocorrencia_id": { "type": "string", "maxLength": 80 },
         "resultado": { "type": "string", "enum": ["PERMANECE", "MUDOU", "SOLUCAO_INFORMADA"] },
         "observacao": { "type": "string", "maxLength": 500 },
-        "criado_em": { "type": "string", "maxLength": 40 }
+        "criado_em": { "type": "string", "maxLength": 40 },
+        "fotos": { "type": "array" }
       },
       "required": ["id", "recebimento_id", "ocorrencia_id", "resultado", "criado_em"]
     },

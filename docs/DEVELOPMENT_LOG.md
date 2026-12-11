@@ -20,3 +20,10 @@
 - Correção do formulário de conferência de viaturas (`ViaturaView.tsx`): fallback automático para 'PERMANECE' caso o militar não altere o campo, e declaração de conferência marcada por padrão.
 - Resiliência no serviço de envio (`publicService.ts`): auto-preenchimento e reconciliação atômica de confirmações de viaturas e materiais, evitando rejeições por pendências desatualizadas na sessão do operador.
 - Adição de `public/_redirects` para compatibilidade total de roteamento SPA com Cloudflare Pages.
+
+## 2026-12-11 (v1.1.2)
+- Adicionado helper `sanitizeFirestoreData` em `src/lib/formatters.ts` e fallbacks explícitos em `aprovarAlteracaoMaterialAdmin` / `salvarMaterialCatalogoAdmin` para eliminar campos `undefined` em gravações `WriteBatch`.
+- Atualizados `firestore.rules`, `firebase-blueprint.json`, `src/types/domain.ts`, `src/services/publicService.ts`, `MateriaisView.tsx` e `ViaturaView.tsx` para suportar fotos na Seção 1 (*"Permanece igual"* e *"Mudou situação"*), limite seguro de 8 fotos por envio (até 6 por item) e cópia automática do texto anterior ao selecionar *"Mudou situação"*.
+- Implementados `carregarChecklistViaturaAdmin`, `salvarObservacaoViaturaAdmin`, edição de `observacaoOficial`/`condicao` pós-aprovação em `AdminCatalogoTab.tsx` e opções extras de aprovação em `AdminPendenciasTab.tsx`.
+- Expandido `consultarRelatorioPeriodoAdmin` (`adminService.ts`) e `AdminRelatorioTab.tsx` com cobertura integral de 17 coleções (excluindo acautelamentos).
+

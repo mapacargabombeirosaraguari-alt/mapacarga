@@ -92,19 +92,21 @@ service cloud.firestore {
         && d.tipo in ['QUANTIDADE', 'CONDICAO']
         && isNonEmptyStr(d.descricao_original, 800)
         && isNonEmptyStr(d.criado_em, 40)
-        && d.status in ['PENDENTE', 'APROVADA', 'REJEITADA', 'RESOLVIDA'];
+        && d.status in ['PENDENTE', 'APROVADA', 'REJEITADA', 'RESOLVIDA']
+        && (!('fotos' in d) || (d.fotos is list && d.fotos.size() <= 20));
     }
 
     function isValidVerificacao(d) {
       return d.keys().hasAll(['id', 'recebimento_id', 'alteracao_id', 'resultado', 'criado_em'])
-        && d.keys().hasOnly(['id', 'recebimento_id', 'alteracao_id', 'resultado', 'quantidade_encontrada', 'observacao', 'criado_em'])
+        && d.keys().hasOnly(['id', 'recebimento_id', 'alteracao_id', 'resultado', 'quantidade_encontrada', 'observacao', 'criado_em', 'fotos'])
         && isValidDocId(d.id)
         && isNonEmptyStr(d.recebimento_id, 80)
         && isNonEmptyStr(d.alteracao_id, 80)
         && d.resultado in ['IGUAL', 'MUDOU', 'RESOLVIDA']
         && isNonEmptyStr(d.criado_em, 40)
         && (!('observacao' in d) || isOptStr(d.observacao, 800))
-        && (!('quantidade_encontrada' in d) || isOptStr(d.quantidade_encontrada, 20));
+        && (!('quantidade_encontrada' in d) || isOptStr(d.quantidade_encontrada, 20))
+        && (!('fotos' in d) || (d.fotos is list && d.fotos.size() <= 6));
     }
 
     function isValidAnexo(d) {
@@ -143,18 +145,20 @@ service cloud.firestore {
         && isNonEmptyStr(d.item_id, 80)
         && isNonEmptyStr(d.descricao_original, 500)
         && isNonEmptyStr(d.criado_em, 40)
-        && d.status in ['ABERTA', 'APROVADA', 'REJEITADA', 'RESOLVIDA'];
+        && d.status in ['ABERTA', 'APROVADA', 'REJEITADA', 'RESOLVIDA']
+        && (!('fotos' in d) || (d.fotos is list && d.fotos.size() <= 20));
     }
 
     function isValidViaturaAcomp(d) {
       return d.keys().hasAll(['id', 'recebimento_id', 'ocorrencia_id', 'resultado', 'criado_em'])
-        && d.keys().hasOnly(['id', 'recebimento_id', 'ocorrencia_id', 'resultado', 'observacao', 'criado_em'])
+        && d.keys().hasOnly(['id', 'recebimento_id', 'ocorrencia_id', 'resultado', 'observacao', 'criado_em', 'fotos'])
         && isValidDocId(d.id)
         && isNonEmptyStr(d.recebimento_id, 80)
         && isNonEmptyStr(d.ocorrencia_id, 80)
         && d.resultado in ['PERMANECE', 'MUDOU', 'SOLUCAO_INFORMADA']
         && isNonEmptyStr(d.criado_em, 40)
-        && (!('observacao' in d) || isOptStr(d.observacao, 500));
+        && (!('observacao' in d) || isOptStr(d.observacao, 500))
+        && (!('fotos' in d) || (d.fotos is list && d.fotos.size() <= 6));
     }
 
     function isValidGeral(d) {
@@ -360,7 +364,7 @@ service cloud.firestore {
         && incoming().status in ['PENDENTE', 'RESOLVIDA']
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'ultima_verificacao_em', 'ultimo_resultado',
-          'ultima_quantidade', 'ultima_observacao', 'verificacoes_count'
+          'ultima_quantidade', 'ultima_observacao', 'verificacoes_count', 'fotos'
         ])
       );
       allow delete: if isAdmin();
@@ -405,7 +409,7 @@ service cloud.firestore {
         && incoming().status in ['ABERTA', 'RESOLVIDA']
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'fechado_em', 'fechado_por', 'justificativa_fechamento',
-          'ultima_confirmacao_em', 'ultima_confirmacao_resultado', 'ultima_confirmacao_obs', 'acompanhamentos_count'
+          'ultima_confirmacao_em', 'ultima_confirmacao_resultado', 'ultima_confirmacao_obs', 'acompanhamentos_count', 'fotos'
         ])
       );
       allow delete: if isAdmin();

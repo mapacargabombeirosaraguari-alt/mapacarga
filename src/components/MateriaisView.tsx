@@ -63,6 +63,7 @@ interface VerificacaoDraft {
   resultado: 'IGUAL' | 'MUDOU' | 'RESOLVIDA' | '';
   quantidade: string;
   observacao: string;
+  fotos: { nome: string; dataUrl: string }[];
 }
 
 export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: MateriaisViewProps) {
@@ -152,7 +153,12 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
       setDados(res);
       const initVer: Record<string, VerificacaoDraft> = {};
       res.pendentes.forEach((p) => {
-        initVer[p.id] = { resultado: '', quantidade: p.ultimaQuantidade || '', observacao: '' };
+        initVer[p.id] = {
+          resultado: 'IGUAL',
+          quantidade: p.ultimaQuantidade || '',
+          observacao: '',
+          fotos: [],
+        };
       });
       setVerificacoes(initVer);
 
@@ -325,13 +331,22 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
     }
   };
 
+  const contarTotalFotosEnvio = () => {
+    const qtdMudancas = Object.values(mudancas).reduce((s, m) => s + m.fotos.length, 0);
+    const qtdVerificacoes = Object.values(verificacoes).reduce((s, v) => s + (v.fotos?.length || 0), 0);
+    return qtdMudancas + qtdVerificacoes;
+  };
+
   const handleUploadFotoMudanca = async (itemId: string, files: FileList | null) => {
     if (!files || !files.length) return;
     const atual = mudancas[itemId];
     if (!atual) return;
-    const totalAtual = Object.values(mudancas).reduce((s, m) => s + m.fotos.length, 0);
-    if (totalAtual + files.length > 6) {
-      setError('São permitidas no máximo 6 fotos por recebimento.');
+    if (atual.fotos.length + files.length > 6) {
+      setError('São permitidas no máximo 6 fotos por item.');
+      return;
+    }
+    if (contarTotalFotosEnvio() + files.length > 8) {
+      setError('São permitidas no máximo 8 fotos no total por recebimento.');
       return;
     }
     setError('');
@@ -345,6 +360,36 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
         ...prev,
         [itemId]: { ...prev[itemId], fotos: [...prev[itemId].fotos, ...novas].slice(0, 6) },
       }));
+    } catch (err) {
+      setError(traduzirErroAmigavel(err));
+    }
+  };
+
+  const handleUploadFotoVerificacao = async (pendId: string, files: FileList | null) => {
+    if (!files || !files.length) return;
+    const atual = verificacoes[pendId] || { resultado: 'IGUAL', quantidade: '', observacao: '', fotos: [] };
+    if ((atual.fotos?.length || 0) + files.length > 6) {
+      setError('São permitidas no máximo 6 fotos por pendência.');
+      return;
+    }
+    if (contarTotalFotosEnvio() + files.length > 8) {
+      setError('São permitidas no máximo 8 fotos no total por recebimento.');
+      return;
+    }
+    setError('');
+    try {
+      const novas: { nome: string; dataUrl: string }[] = [];
+      for (const file of Array.from(files)) {
+        const { dataUrl } = await comprimirFotoParaDataUrl(file);
+        novas.push({ nome: file.name, dataUrl });
+      }
+      setVerificacoes((prev) => {
+        const base = prev[pendId] || { resultado: 'IGUAL', quantidade: '', observacao: '', fotos: [] };
+        return {
+          ...prev,
+          [pendId]: { ...base, fotos: [...(base.fotos || []), ...novas].slice(0, 6) },
+        };
+      });
     } catch (err) {
       setError(traduzirErroAmigavel(err));
     }
@@ -454,10 +499,11 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
     setFeedback('');
 
     for (const p of dados.pendentes) {
-      const v = verificacoes[p.id] || { resultado: 'IGUAL', quantidade: '', observacao: '' };
+      const v = verificacoes[p.id] || { resultado: 'IGUAL', quantidade: '', observacao: '', fotos: [] };
       const res = v.resultado || 'IGUAL';
       if (res !== 'IGUAL' && !v.observacao.trim()) {
-        setError(`Descreva o que foi observado na pendência de "${p.itemId}".`);
+        const refItem = mapaTodosItensRecebiveis.get(p.itemId);
+        setError(`Descreva o que foi observado na pendência de "${refItem ? tituloExibicao(refItem) : p.itemId}".`);
         return;
       }
     }
@@ -497,12 +543,13 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
           fotos: m.fotos,
         })),
         verificacoes: dados.pendentes.map((p) => {
-          const v = verificacoes[p.id] || { resultado: 'IGUAL', quantidade: '', observacao: '' };
+          const v = verificacoes[p.id] || { resultado: 'IGUAL', quantidade: '', observacao: '', fotos: [] };
           return {
             id: p.id,
             resultado: (v.resultado || 'IGUAL') as 'IGUAL' | 'MUDOU' | 'RESOLVIDA',
             quantidade: v.resultado === 'MUDOU' && v.quantidade !== '' ? Number(v.quantidade) : undefined,
             observacao: v.observacao,
+            fotos: v.fotos || [],
           };
         }),
         gerais: geraisPayload,
@@ -650,7 +697,9 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
               <div className="space-y-3">
                 {dados.pendentes.map((p) => {
                   const refItem = mapaTodosItensRecebiveis.get(p.itemId);
-                  const draft = verificacoes[p.id] || { resultado: '', quantidade: '', observacao: '' };
+                  const draft = verificacoes[p.id] || { resultado: 'IGUAL', quantidade: '', observacao: '', fotos: [] };
+                  const resultadoAtual = draft.resultado || 'IGUAL';
+                  const textoAnterior = p.descricaoAtual || p.descricao || '';
                   const highlighted = highlightPendId === p.id;
                   return (
                     <div
@@ -665,7 +714,7 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
                           <p className="font-bold text-sm text-[#14221f]">
                             {refItem ? tituloExibicao(refItem) : p.itemId}
                           </p>
-                          <p className="text-sm text-[#14221f] mt-0.5">
+                          <p className="text-sm text-[#14221f] mt-0.5 whitespace-pre-line">
                             <span className="font-semibold text-[#9e5a08]">Alteração:</span> {p.descricaoAtual}
                           </p>
                           <p className="text-xs text-[#556b65] mt-1">
@@ -695,13 +744,34 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
 
                       <div className="pt-1">
                         <select
-                          value={draft.resultado || 'IGUAL'}
-                          onChange={(e) =>
-                            setVerificacoes((prev) => ({
-                              ...prev,
-                              [p.id]: { ...draft, resultado: e.target.value as 'IGUAL' | 'MUDOU' | 'RESOLVIDA' },
-                            }))
-                          }
+                          value={resultadoAtual}
+                          onChange={(e) => {
+                            const novoRes = e.target.value as 'IGUAL' | 'MUDOU' | 'RESOLVIDA';
+                            setVerificacoes((prev) => {
+                              const base = prev[p.id] || {
+                                resultado: 'IGUAL',
+                                quantidade: p.ultimaQuantidade || '',
+                                observacao: '',
+                                fotos: [],
+                              };
+                              let novaObs = base.observacao;
+                              if (novoRes === 'MUDOU') {
+                                if (!base.observacao.trim() || !base.resultado || base.resultado === 'IGUAL') {
+                                  novaObs = textoAnterior;
+                                }
+                              } else if (novoRes === 'IGUAL') {
+                                novaObs = '';
+                              } else if (novoRes === 'RESOLVIDA') {
+                                if (base.observacao.trim() === textoAnterior.trim()) {
+                                  novaObs = '';
+                                }
+                              }
+                              return {
+                                ...prev,
+                                [p.id]: { ...base, resultado: novoRes, observacao: novaObs },
+                              };
+                            });
+                          }}
                           className="w-full sm:w-72 min-h-[44px] rounded-lg border border-[#d4deda] bg-white px-3 text-sm font-semibold text-[#14221f]"
                         >
                           <option value="IGUAL">Permanece igual</option>
@@ -710,9 +780,9 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
                         </select>
                       </div>
 
-                      {draft.resultado && draft.resultado !== 'IGUAL' && (
+                      {resultadoAtual !== 'IGUAL' && (
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-                          {draft.resultado === 'MUDOU' && p.tipo === 'QUANTIDADE' && (
+                          {resultadoAtual === 'MUDOU' && p.tipo === 'QUANTIDADE' && (
                             <input
                               type="number"
                               min={0}
@@ -720,35 +790,102 @@ export function MateriaisView({ opcoes, initialUnidade = '', onRefreshOpcoes }: 
                               placeholder="Nova quantidade"
                               value={draft.quantidade}
                               onChange={(e) =>
-                                setVerificacoes((prev) => ({
-                                  ...prev,
-                                  [p.id]: { ...draft, quantidade: e.target.value },
-                                }))
+                                setVerificacoes((prev) => {
+                                  const base = prev[p.id] || {
+                                    resultado: resultadoAtual,
+                                    quantidade: '',
+                                    observacao: '',
+                                    fotos: [],
+                                  };
+                                  return { ...prev, [p.id]: { ...base, quantidade: e.target.value } };
+                                })
                               }
                               className="min-h-[44px] rounded-lg border border-[#d4deda] bg-white px-3 text-sm font-mono-num"
                             />
                           )}
-                          <input
-                            type="text"
+                          <textarea
+                            rows={3}
                             maxLength={800}
                             placeholder={
-                              draft.resultado === 'RESOLVIDA'
+                              resultadoAtual === 'RESOLVIDA'
                                 ? 'Descreva como foi solucionada...'
-                                : 'Descreva a nova situação encontrada...'
+                                : 'O texto anterior foi copiado abaixo; pule uma linha para acrescentar a nova situação...'
                             }
                             value={draft.observacao}
                             onChange={(e) =>
-                              setVerificacoes((prev) => ({
-                                ...prev,
-                                [p.id]: { ...draft, observacao: e.target.value },
-                              }))
+                              setVerificacoes((prev) => {
+                                const base = prev[p.id] || {
+                                  resultado: resultadoAtual,
+                                  quantidade: '',
+                                  observacao: '',
+                                  fotos: [],
+                                };
+                                return { ...prev, [p.id]: { ...base, observacao: e.target.value } };
+                              })
                             }
-                            className={`min-h-[44px] rounded-lg border border-[#d4deda] bg-white px-3 text-sm ${
-                              draft.resultado === 'MUDOU' && p.tipo === 'QUANTIDADE'
+                            className={`rounded-lg border border-[#d4deda] bg-white p-2.5 text-sm ${
+                              resultadoAtual === 'MUDOU' && p.tipo === 'QUANTIDADE'
                                 ? 'sm:col-span-2'
                                 : 'sm:col-span-3'
                             }`}
                           />
+                        </div>
+                      )}
+
+                      {resultadoAtual !== 'RESOLVIDA' && (
+                        <div className="space-y-2 pt-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-[#d4deda] bg-white hover:bg-[#f4f7f5] px-3 text-xs font-semibold text-[#14221f] cursor-pointer">
+                              <Camera className="w-4 h-4 text-[#27564d]" />
+                              Anexar foto ({(draft.fotos || []).length})
+                              <input
+                                type="file"
+                                accept="image/*"
+                                multiple
+                                className="hidden"
+                                onChange={(e) => {
+                                  handleUploadFotoVerificacao(p.id, e.target.files);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                            <span className="text-[11px] text-[#556b65]">
+                              Opcional: registre foto atual mesmo que permaneça igual ou mude a situação.
+                            </span>
+                          </div>
+                          {(draft.fotos || []).length > 0 && (
+                            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                              {(draft.fotos || []).map((f, idx) => (
+                                <div key={idx} className="relative border border-[#d4deda] rounded-lg overflow-hidden bg-white">
+                                  <img src={f.dataUrl} alt={f.nome} className="w-full h-20 object-cover" />
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setVerificacoes((prev) => {
+                                        const base = prev[p.id] || {
+                                          resultado: resultadoAtual,
+                                          quantidade: '',
+                                          observacao: '',
+                                          fotos: [],
+                                        };
+                                        return {
+                                          ...prev,
+                                          [p.id]: {
+                                            ...base,
+                                            fotos: (base.fotos || []).filter((_, i) => i !== idx),
+                                          },
+                                        };
+                                      })
+                                    }
+                                    className="absolute top-1 right-1 bg-black/70 text-white rounded p-1"
+                                    aria-label="Remover foto"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>

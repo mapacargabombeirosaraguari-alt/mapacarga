@@ -294,7 +294,7 @@ export function AdminView({ opcoes, onRefreshGlobal }: AdminViewProps) {
           }`}
         >
           <Layers className="w-4 h-4" />
-          Catálogo & Conjuntos
+          Catálogo, Viaturas & Obs.
         </button>
         <button
           type="button"
