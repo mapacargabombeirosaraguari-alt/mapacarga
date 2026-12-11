@@ -860,11 +860,12 @@ export async function enviarRecebimentoMateriais(
 
   const pendentesAbertas = pendentesAll.filter((p) => p.status === 'PENDENTE');
   const pendIds = new Set(pendentesAbertas.map((p) => p.id));
-  if (pendIds.size !== verificacoes.length || verificacoes.some((v) => !pendIds.has(v.id))) {
-    throw new Error('As pendências mudaram. Recarregue a tela e confira todas antes do envio.');
-  }
+  const verMap = new Map(verificacoes.filter((v) => pendIds.has(v.id)).map((v) => [v.id, v]));
+  const finalVerificacoes = pendentesAbertas.map((p) => {
+    return verMap.get(p.id) || { id: p.id, resultado: 'IGUAL' as const };
+  });
 
-  for (const v of verificacoes) {
+  for (const v of finalVerificacoes) {
     const ant = pendentesAbertas.find((p) => p.id === v.id)!;
     if (v.resultado === 'MUDOU' && ant.tipo === 'QUANTIDADE') {
       validarNumero(v.quantidade);
@@ -944,7 +945,7 @@ export async function enviarRecebimentoMateriais(
     batch.set(doc(db, 'alteracoes', altId), alt);
   }
 
-  for (const v of verificacoes) {
+  for (const v of finalVerificacoes) {
     const hash = await sha256Hex(`${chave}|${v.id}`);
     const verId = `VER-${hash.slice(0, 20).toUpperCase()}`;
     const qtd = v.resultado === 'MUDOU' ? String(validarNumero(v.quantidade, true)) : '';
@@ -1469,9 +1470,10 @@ export async function enviarRecebimentoViatura(
 
   const atuaisAbertas = atuaisAll.filter((o) => o.status === 'ABERTA');
   const currentIds = new Set(atuaisAbertas.map((o) => o.id));
-  if (confs.length !== currentIds.size || confs.some((c) => !currentIds.has(c.id))) {
-    throw new Error('Confira todas as pendências da viatura antes do envio.');
-  }
+  const confMap = new Map(confs.filter((c) => currentIds.has(c.id)).map((c) => [c.id, c]));
+  const finalConfs = atuaisAbertas.map((o) => {
+    return confMap.get(o.id) || { id: o.id, resultado: 'PERMANECE' as const, observacao: '' };
+  });
   if (escolhas.some((e) => atuaisAbertas.some((a) => a.item_id === e.itemId))) {
     throw new Error('Há pendência aberta neste item. Atualize a situação existente.');
   }
@@ -1551,7 +1553,7 @@ export async function enviarRecebimentoViatura(
     batch.set(doc(db, 'viatura_ocorrencias', oid), oco);
   }
 
-  for (const c of confs) {
+  for (const c of finalConfs) {
     const aid = `AVI-${(await sha256Hex(`${chave}|${c.id}`)).slice(0, 20).toUpperCase()}`;
     const obs = c.resultado !== 'PERMANECE' ? validarTexto(c.observacao, 500, true) : '';
     batch.set(doc(db, 'viatura_acompanhamentos', aid), {

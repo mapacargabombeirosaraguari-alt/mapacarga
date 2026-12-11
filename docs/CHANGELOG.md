@@ -1,5 +1,11 @@
 # CHANGELOG.md - Registro de Alterações
 
+## [1.1.1] - 2026-12-11
+### Corrigido e Aprimorado
+- **Conferência de Viaturas**: corrigido o envio de viaturas para aceitar automaticamente as pendências ativas com valor padrão *"Permanece igual"* sem exigir cliques manuais em cada item, e declaração de conferência já marcada por padrão.
+- **Resiliência do Envio em Nuvem**: tanto em Materiais quanto em Viaturas, o backend agora realiza fallback transparente de confirmação para todas as pendências abertas, eliminando qualquer rejeição por divergência de lista ou estado não inicializado.
+- **Suporte Cloudflare Pages**: adicionado arquivo `_redirects` para compatibilidade total com SPAs.
+
 ## [1.1.0] - 2026-12-10
 ### Adicionado e Melhorado
 - Botões padronizados **"Ver pendência aberta ↑"** nas telas de Materiais e Viaturas com rolagem automática e destaque na Seção 1 (com barra vertical lateral âmbar), além dos botões opcionais visuais `[✓]` e `[?]` (verde/vermelho em negrito) e seletor de ala provável no modal de alteração de materiais.

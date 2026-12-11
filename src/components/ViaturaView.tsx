@@ -47,7 +47,7 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
   const [militarId, setMilitarId] = useState('');
   const [alaId, setAlaId] = useState('');
   const [hodometro, setHodometro] = useState('');
-  const [conferiu, setConferiu] = useState(false);
+  const [conferiu, setConferiu] = useState(true);
   const [chaveEnvio, setChaveEnvio] = useState(gerarChaveEnvio());
   const [highlightPendId, setHighlightPendId] = useState<string | null>(null);
 
@@ -99,7 +99,7 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
     const pends = inicio.pendentes[unidadeSelecionada] || [];
     const initConf: typeof confirmacoes = {};
     pends.forEach((p) => {
-      initConf[p.id] = { resultado: '', observacao: '' };
+      initConf[p.id] = { resultado: 'PERMANECE', observacao: '' };
     });
     setConfirmacoes(initConf);
 
@@ -111,7 +111,7 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
     setGeraisExistentes(initG);
     setExcecoes({});
     setNovasGerais([]);
-    setConferiu(false);
+    setConferiu(true);
     setHodometro('');
   }, [inicio, unidadeSelecionada]);
 
@@ -172,12 +172,9 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
     }
     const pends = inicio.pendentes[unidadeSelecionada] || [];
     for (const p of pends) {
-      const c = confirmacoes[p.id];
-      if (!c || !c.resultado) {
-        setError('Confirme todas as pendências da viatura antes de enviar.');
-        return;
-      }
-      if (c.resultado !== 'PERMANECE' && !c.observacao.trim()) {
+      const c = confirmacoes[p.id] || { resultado: 'PERMANECE', observacao: '' };
+      const res = c.resultado || 'PERMANECE';
+      if (res !== 'PERMANECE' && !c.observacao?.trim()) {
         setError('Informe a observação ou solução na pendência selecionada.');
         return;
       }

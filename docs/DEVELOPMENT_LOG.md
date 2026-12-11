@@ -15,3 +15,8 @@
 - Implementação de `PdfZoomViewer.tsx` (`pdfjs-dist`) para leitura direta de PDFs no navegador/celular com zoom e ajuste de largura, integrando *Telefones Úteis*, *Permutas - 2ª Cia BM*, *Agenda O.S* e *Banco de horas* em **Links Úteis**.
 - Implementação dos alertas preventivos de manutenção no `AdminView`, botões visuais `[✓]`/`[?]` e rolagem `"Ver pendência aberta ↑"` em `MateriaisView` e `ViaturaView`.
 - Deploy de `firestore.rules` e validação com `eslint firestore.rules`, `verify-parity.ts`, `compile_applet` e `lint_applet`.
+
+## 2026-12-11 (v1.1.1)
+- Correção do formulário de conferência de viaturas (`ViaturaView.tsx`): fallback automático para 'PERMANECE' caso o militar não altere o campo, e declaração de conferência marcada por padrão.
+- Resiliência no serviço de envio (`publicService.ts`): auto-preenchimento e reconciliação atômica de confirmações de viaturas e materiais, evitando rejeições por pendências desatualizadas na sessão do operador.
+- Adição de `public/_redirects` para compatibilidade total de roteamento SPA com Cloudflare Pages.
