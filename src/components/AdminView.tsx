@@ -355,7 +355,12 @@ export function AdminView({ opcoes, onRefreshGlobal }: AdminViewProps) {
           </div>
         ))}
 
-      {tab === 'catalogo' && <AdminCatalogoTab unidades={painel?.unidades || []} />}
+      {tab === 'catalogo' && (
+        <AdminCatalogoTab
+          unidades={painel?.unidades || []}
+          onRefreshPainel={carregarDadosAdmin}
+        />
+      )}
 
       {tab === 'estrutura' && (
         <AdminEstruturaTab

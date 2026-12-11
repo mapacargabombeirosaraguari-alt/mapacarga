@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  ArrowRightLeft,
   CheckCircle2,
   ClipboardList,
   Image as ImageIcon,
@@ -18,8 +19,10 @@ import {
   rejeitarAlteracaoMaterialAdmin,
   rejeitarOcorrenciaViaturaAdmin,
   type PainelPendenciasAdmin,
+  type PendenciaAbertaItemResumo,
 } from '../../services/adminService';
 import { Modal } from '../Modal';
+import { RealocarMaterialModal, type RealocarMaterialTarget } from './RealocarMaterialModal';
 
 interface AdminPendenciasTabProps {
   painel: PainelPendenciasAdmin;
@@ -59,6 +62,12 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
   // Modal de foto
   const [fotoModal, setFotoModal] = useState<{ titulo: string; dataUrl: string } | null>(null);
   const [loadingFotoId, setLoadingFotoId] = useState<string | null>(null);
+
+  // Modal de realocação unificada (1 passo)
+  const [realocarCtx, setRealocarCtx] = useState<{
+    item: RealocarMaterialTarget;
+    pendencia: PendenciaAbertaItemResumo;
+  } | null>(null);
 
   useEffect(() => {
     const md: Record<string, string> = {};
@@ -306,7 +315,19 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
                     </div>
                     <h3 className="font-bold text-base text-[#14221f] pt-1">{m.itemNome}</h3>
                     <p className="text-xs text-[#556b65]">
-                      Origem: <strong>{m.origin || 'NÃO INFORMADA'}</strong> • Conferências em serviço:{' '}
+                      Compartimento: <strong>{m.grupo || '—'}</strong>
+                      {m.conjuntoNome ? (
+                        <>
+                          {' '}
+                          • Conjunto: <strong>{m.conjuntoNome}</strong>
+                        </>
+                      ) : m.ehConjunto ? (
+                        <>
+                          {' '}
+                          • <strong>Conjunto ({m.componentesVinculadosCount || 0} comp.)</strong>
+                        </>
+                      ) : null}{' '}
+                      • Origem: <strong>{m.origin || 'NÃO INFORMADA'}</strong> • Conferências em serviço:{' '}
                       <strong className="font-mono-num">{m.verificacoes}</strong>
                       {m.quantidadeOficial !== null && (
                         <>
@@ -444,9 +465,44 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
                       Desativar este item no mapa oficial
                     </label>
                   </div>
-                  <span className="text-[11px] text-[#556b65]">
-                    Para transferir definitivamente para outra viatura/setor, use a aba Unidades, Efetivo & Transferências.
-                  </span>
+                  <button
+                    type="button"
+                    disabled={busyId === m.id}
+                    onClick={() => {
+                      setError('');
+                      setFeedback('');
+                      setRealocarCtx({
+                        item: {
+                          id: m.itemId,
+                          nome: m.itemNome,
+                          unidade: m.unidade,
+                          unidadeNome: m.unidadeNome,
+                          versaoId: m.versaoId,
+                          grupo: m.grupo,
+                          conjuntoId: m.conjuntoId,
+                          conjuntoNome: m.conjuntoNome,
+                          ehConjunto: m.ehConjunto,
+                          componentesVinculadosCount: m.componentesVinculadosCount,
+                          quantidadeOficial: m.quantidadeOficial,
+                          observacaoOficialAtual: m.observacaoOficialAtual,
+                          temPendenciaAberta: true,
+                        },
+                        pendencia: {
+                          id: m.id,
+                          tipo: m.tipo,
+                          descricao: m.descricao,
+                          descricaoRecente: m.descricaoRecente,
+                          quantidade: m.quantidade,
+                          quantidadeRecente: m.quantidadeRecente,
+                          verificacoes: m.verificacoes,
+                        },
+                      });
+                    }}
+                    className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-[#27564d] bg-[#f4f7f5] hover:bg-[#e6efec] text-[#1b3d37] text-xs font-semibold px-3.5"
+                  >
+                    <ArrowRightLeft className="w-4 h-4" />
+                    Mover / Realocar (Viatura / Conjunto)
+                  </button>
                 </div>
 
                 <div className="flex flex-wrap gap-2 justify-end pt-1">
@@ -789,6 +845,18 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
           />
         )}
       </Modal>
+
+      <RealocarMaterialModal
+        open={Boolean(realocarCtx)}
+        onClose={() => setRealocarCtx(null)}
+        unidades={painel.unidades}
+        item={realocarCtx?.item || null}
+        pendenciaInicial={realocarCtx?.pendencia || null}
+        onSuccess={async (msg) => {
+          setFeedback(msg);
+          await onRefresh();
+        }}
+      />
     </div>
   );
 }

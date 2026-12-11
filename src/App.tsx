@@ -4,20 +4,34 @@ import {
   Flame,
   FolderOpen,
   Home,
+  Loader2,
   Repeat,
   Shield,
   Truck,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useState } from 'react';
-import { AdminView } from './components/AdminView';
+import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { type AppTab, HomeView } from './components/HomeView';
-import { LinksView } from './components/LinksView';
-import { MateriaisView } from './components/MateriaisView';
-import { RelatorioCbuView } from './components/RelatorioCbuView';
-import { ServicoP058View } from './components/ServicoP058View';
-import { ViaturaView } from './components/ViaturaView';
 import { carregarOpcoesPublicas, type OpcoesPublicasData } from './services/publicService';
+
+const MateriaisView = lazy(() =>
+  import('./components/MateriaisView').then((m) => ({ default: m.MateriaisView }))
+);
+const ViaturaView = lazy(() =>
+  import('./components/ViaturaView').then((m) => ({ default: m.ViaturaView }))
+);
+const RelatorioCbuView = lazy(() =>
+  import('./components/RelatorioCbuView').then((m) => ({ default: m.RelatorioCbuView }))
+);
+const ServicoP058View = lazy(() =>
+  import('./components/ServicoP058View').then((m) => ({ default: m.ServicoP058View }))
+);
+const LinksView = lazy(() =>
+  import('./components/LinksView').then((m) => ({ default: m.LinksView }))
+);
+const AdminView = lazy(() =>
+  import('./components/AdminView').then((m) => ({ default: m.AdminView }))
+);
 
 function parseInitialParams(): { tab: AppTab; unidadeId: string } {
   if (typeof window === 'undefined') return { tab: 'inicio', unidadeId: '' };
@@ -46,10 +60,10 @@ function AppContent() {
   const [opcoes, setOpcoes] = useState<OpcoesPublicasData | null>(null);
   const [loadingOpcoes, setLoadingOpcoes] = useState(true);
 
-  const refreshOpcoes = useCallback(async () => {
+  const refreshOpcoes = useCallback(async (forceRefresh = false) => {
     setLoadingOpcoes(true);
     try {
-      const res = await carregarOpcoesPublicas();
+      const res = await carregarOpcoesPublicas(forceRefresh);
       setOpcoes(res);
     } catch (err) {
       console.error(err);
@@ -59,7 +73,7 @@ function AppContent() {
   }, []);
 
   useEffect(() => {
-    refreshOpcoes();
+    refreshOpcoes(false);
   }, [refreshOpcoes]);
 
   useEffect(() => {
@@ -91,6 +105,13 @@ function AppContent() {
     { id: 'links', label: 'Links Úteis', mobileLabel: 'Links', icon: FolderOpen },
     { id: 'admin', label: 'Admin', mobileLabel: 'Admin', icon: Shield },
   ];
+
+  const renderFallback = (
+    <div className="bg-white border border-[#d4deda] rounded-2xl p-10 flex items-center justify-center gap-2.5 text-sm text-[#556b65] shadow-xs">
+      <Loader2 className="w-5 h-5 animate-spin text-[#27564d]" />
+      Carregando módulo...
+    </div>
+  );
 
   return (
     <div className="min-h-screen flex flex-col bg-[#f4f7f5] text-[#14221f]">
@@ -144,21 +165,25 @@ function AppContent() {
         {tab === 'inicio' && (
           <HomeView opcoes={opcoes} loading={loadingOpcoes} onNavigate={navigate} />
         )}
-        {tab === 'materiais' && (
-          <MateriaisView
-            opcoes={opcoes}
-            initialUnidade={initialUnidade}
-            onRefreshOpcoes={refreshOpcoes}
-          />
-        )}
-        {tab === 'viatura' && <ViaturaView initialUnidade={initialUnidade} />}
-        {tab === 'relatorio' && <RelatorioCbuView />}
-        {tab === 'servico' && opcoes?.p058Enabled && (
-          <ServicoP058View onSuccessRefreshOptions={refreshOpcoes} />
-        )}
-        {tab === 'links' && <LinksView />}
-        {tab === 'admin' && (
-          <AdminView opcoes={opcoes} onRefreshGlobal={refreshOpcoes} />
+        {tab !== 'inicio' && (
+          <Suspense fallback={renderFallback}>
+            {tab === 'materiais' && (
+              <MateriaisView
+                opcoes={opcoes}
+                initialUnidade={initialUnidade}
+                onRefreshOpcoes={() => refreshOpcoes(true)}
+              />
+            )}
+            {tab === 'viatura' && <ViaturaView initialUnidade={initialUnidade} />}
+            {tab === 'relatorio' && <RelatorioCbuView />}
+            {tab === 'servico' && opcoes?.p058Enabled && (
+              <ServicoP058View onSuccessRefreshOptions={() => refreshOpcoes(true)} />
+            )}
+            {tab === 'links' && <LinksView />}
+            {tab === 'admin' && (
+              <AdminView opcoes={opcoes} onRefreshGlobal={() => refreshOpcoes(true)} />
+            )}
+          </Suspense>
         )}
       </main>
 

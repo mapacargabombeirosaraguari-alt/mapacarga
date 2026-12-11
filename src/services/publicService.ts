@@ -367,22 +367,77 @@ async function lerColecaoPorCampo<T>(
   }
 }
 
-async function lerUltimaVersaoMateriais(unidade: string): Promise<VersaoMapaRecord> {
-  const rows = await lerColecaoPorCampo<VersaoMapaRecord>('versoes', 'unidade', unidade, 300);
-  if (!rows.length) {
-    throw new Error(`Ainda não existe mapa carregado para a unidade ${unidade}.`);
+const CACHE_TTL_MS = 30_000;
+let opcoesCache: { data: OpcoesPublicasData; ts: number } | null = null;
+let opcoesInflight: Promise<OpcoesPublicasData> | null = null;
+const versoesMatCache = new Map<string, { data: VersaoMapaRecord; ts: number }>();
+const versoesMatInflight = new Map<string, Promise<VersaoMapaRecord>>();
+const versoesVtrCache = new Map<string, { data: VersaoMapaRecord; ts: number }>();
+const versoesVtrInflight = new Map<string, Promise<VersaoMapaRecord>>();
+
+export function invalidarCachePublico(unidadeId?: string) {
+  opcoesCache = null;
+  if (unidadeId) {
+    versoesMatCache.delete(unidadeId);
+    versoesVtrCache.delete(unidadeId);
+  } else {
+    versoesMatCache.clear();
+    versoesVtrCache.clear();
   }
-  rows.sort((a, b) => Number(a.numero) - Number(b.numero) || String(a.criado_em).localeCompare(String(b.criado_em)));
-  return rows[rows.length - 1];
 }
 
-async function lerUltimaVersaoViatura(unidade: string): Promise<VersaoMapaRecord> {
-  const rows = await lerColecaoPorCampo<VersaoMapaRecord>('versoes_viatura', 'unidade', unidade, 300);
-  if (!rows.length) {
-    throw new Error(`Mapa oficial da viatura ${unidade} não inicializado.`);
+async function lerUltimaVersaoMateriais(unidade: string, forceRefresh = false): Promise<VersaoMapaRecord> {
+  if (!forceRefresh) {
+    const cached = versoesMatCache.get(unidade);
+    if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+      return cached.data;
+    }
+    const inflight = versoesMatInflight.get(unidade);
+    if (inflight) return inflight;
   }
-  rows.sort((a, b) => Number(a.numero) - Number(b.numero) || String(a.criado_em).localeCompare(String(b.criado_em)));
-  return rows[rows.length - 1];
+  const promise = (async () => {
+    const rows = await lerColecaoPorCampo<VersaoMapaRecord>('versoes', 'unidade', unidade, 300);
+    if (!rows.length) {
+      throw new Error(`Ainda não existe mapa carregado para a unidade ${unidade}.`);
+    }
+    rows.sort((a, b) => Number(a.numero) - Number(b.numero) || String(a.criado_em).localeCompare(String(b.criado_em)));
+    const latest = rows[rows.length - 1];
+    versoesMatCache.set(unidade, { data: latest, ts: Date.now() });
+    return latest;
+  })();
+  versoesMatInflight.set(unidade, promise);
+  try {
+    return await promise;
+  } finally {
+    versoesMatInflight.delete(unidade);
+  }
+}
+
+async function lerUltimaVersaoViatura(unidade: string, forceRefresh = false): Promise<VersaoMapaRecord> {
+  if (!forceRefresh) {
+    const cached = versoesVtrCache.get(unidade);
+    if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+      return cached.data;
+    }
+    const inflight = versoesVtrInflight.get(unidade);
+    if (inflight) return inflight;
+  }
+  const promise = (async () => {
+    const rows = await lerColecaoPorCampo<VersaoMapaRecord>('versoes_viatura', 'unidade', unidade, 300);
+    if (!rows.length) {
+      throw new Error(`Mapa oficial da viatura ${unidade} não inicializado.`);
+    }
+    rows.sort((a, b) => Number(a.numero) - Number(b.numero) || String(a.criado_em).localeCompare(String(b.criado_em)));
+    const latest = rows[rows.length - 1];
+    versoesVtrCache.set(unidade, { data: latest, ts: Date.now() });
+    return latest;
+  })();
+  versoesVtrInflight.set(unidade, promise);
+  try {
+    return await promise;
+  } finally {
+    versoesVtrInflight.delete(unidade);
+  }
 }
 
 function validarGeraisLista(lista: GeralAcaoInput[]) {
@@ -412,7 +467,8 @@ function validarGeraisLista(lista: GeralAcaoInput[]) {
 
 async function computarMovimentosAtivos(
   unidadesList: UnidadeRecord[],
-  alteracoesPendentesCache?: AlteracaoMaterialRecord[]
+  alteracoesPendentesCache?: AlteracaoMaterialRecord[],
+  mapasCachePreload?: Record<string, MaterialItem[]>
 ): Promise<{
   ativos: MovimentacaoAtivaView[];
   ultimosPorItem: Record<string, ItemMovRecord>;
@@ -426,8 +482,6 @@ async function computarMovimentosAtivos(
   lotes.sort((a, b) => String(a.criado_em).localeCompare(String(b.criado_em)));
   const concluidosSet = new Set(lotes.map((l) => l.id));
 
-  // Query all item movements by reading lotes chunks or status? movimentacoes_itens rules allow list where lote_id is string.
-  // Since we need active displaced items, query where created >= '' or just filter by lote_id in chunks of 30 via `in`!
   const itensMov: ItemMovRecord[] = [];
   const loteIds = [...concluidosSet];
   for (let i = 0; i < loteIds.length; i += 30) {
@@ -456,16 +510,20 @@ async function computarMovimentosAtivos(
     alteracoesPendentesCache ??
     (await lerColecaoPorCampo<AlteracaoMaterialRecord>('alteracoes', 'status', 'PENDENTE', 500));
 
-  const mapasCache: Record<string, MaterialItem[]> = {};
-  const mapasNecessarios = [...new Set(deslocados.map((d) => d.unidade_mapa))];
-  for (const unId of mapasNecessarios) {
-    try {
-      const v = await lerUltimaVersaoMateriais(unId);
-      mapasCache[unId] = v.itens as MaterialItem[];
-    } catch {
-      mapasCache[unId] = [];
-    }
-  }
+  const mapasCache: Record<string, MaterialItem[]> = { ...(mapasCachePreload || {}) };
+  const mapasNecessarios = [...new Set(deslocados.map((d) => d.unidade_mapa))].filter(
+    (unId) => !mapasCache[unId]
+  );
+  await Promise.all(
+    mapasNecessarios.map(async (unId) => {
+      try {
+        const v = await lerUltimaVersaoMateriais(unId);
+        mapasCache[unId] = v.itens as MaterialItem[];
+      } catch {
+        mapasCache[unId] = [];
+      }
+    })
+  );
 
   const lotesById = Object.fromEntries(lotes.map((l) => [l.id, l]));
 
@@ -501,30 +559,17 @@ async function computarMovimentosAtivos(
   return { ativos, ultimosPorItem, lotesConcluidos: lotes, itensMov };
 }
 
-export async function carregarOpcoesPublicas(): Promise<OpcoesPublicasData> {
-  const sess = await ensureOperatorSession();
-  if (sess.anonymousAuthDisabled || !sess.user) {
-    return {
-      unidades: [],
-      todasUnidades: [],
-      militares: [],
-      alas: [],
-      p058Enabled: false,
-      p057Marco: '',
-      migrationCompleted: false,
-      anonymousAuthDisabled: true,
-    };
+export async function carregarOpcoesPublicas(forceRefresh = false): Promise<OpcoesPublicasData> {
+  if (!forceRefresh && opcoesCache && Date.now() - opcoesCache.ts < CACHE_TTL_MS) {
+    return opcoesCache.data;
+  }
+  if (!forceRefresh && opcoesInflight) {
+    return opcoesInflight;
   }
 
-  try {
-    const [metaSnap, sitSnap, migSnap] = await Promise.all([
-      getDoc(doc(db, 'public_meta', 'options')),
-      getDocs(query(collection(db, 'situacoes_unidades'), limit(50))),
-      getDoc(doc(db, 'migration_status', 'official_p051')),
-    ]);
-
-    const migrationCompleted = migSnap.exists() && (migSnap.data() as MigrationStatus).completed === true;
-    if (!metaSnap.exists()) {
+  const promise = (async (): Promise<OpcoesPublicasData> => {
+    const sess = await ensureOperatorSession();
+    if (sess.anonymousAuthDisabled || !sess.user) {
       return {
         unidades: [],
         todasUnidades: [],
@@ -532,44 +577,75 @@ export async function carregarOpcoesPublicas(): Promise<OpcoesPublicasData> {
         alas: [],
         p058Enabled: false,
         p057Marco: '',
-        migrationCompleted,
-        anonymousAuthDisabled: false,
+        migrationCompleted: false,
+        anonymousAuthDisabled: true,
       };
     }
 
-    const meta = metaSnap.data() as PublicOptionsCache;
-    const sitMap = new Map<string, SituacaoUnidadeRecord>();
-    sitSnap.docs.forEach((d) => {
-      const s = d.data() as SituacaoUnidadeRecord;
-      sitMap.set(s.unidade, s);
-    });
+    try {
+      const [metaSnap, sitSnap, migSnap] = await Promise.all([
+        getDoc(doc(db, 'public_meta', 'options')),
+        getDocs(query(collection(db, 'situacoes_unidades'), limit(50))),
+        getDoc(doc(db, 'migration_status', 'official_p051')),
+      ]);
 
-    const todasUnidades: PublicUnitOption[] = (meta.unidades || [])
-      .filter((u) => u.ativo && !u.oculto)
-      .slice()
-      .sort((a, b) => Number(a.ordem || 999) - Number(b.ordem || 999))
-      .map((u) => {
-        const sit = sitMap.get(u.id);
-        const disponivel = !sit || sit.situacao !== 'INDISPONIVEL';
+      const migrationCompleted = migSnap.exists() && (migSnap.data() as MigrationStatus).completed === true;
+      if (!metaSnap.exists()) {
         return {
-          ...u,
-          disponivel,
-          motivoIndisponivel: !disponivel ? sit?.motivo || '' : '',
+          unidades: [],
+          todasUnidades: [],
+          militares: [],
+          alas: [],
+          p058Enabled: false,
+          p057Marco: '',
+          migrationCompleted,
+          anonymousAuthDisabled: false,
         };
+      }
+
+      const meta = metaSnap.data() as PublicOptionsCache;
+      const sitMap = new Map<string, SituacaoUnidadeRecord>();
+      sitSnap.docs.forEach((d) => {
+        const s = d.data() as SituacaoUnidadeRecord;
+        sitMap.set(s.unidade, s);
       });
 
-    return {
-      unidades: todasUnidades.filter((u) => u.disponivel),
-      todasUnidades,
-      militares: meta.militares || [],
-      alas: meta.alas || [],
-      p058Enabled: meta.p058Oculto !== true,
-      p057Marco: meta.p057Marco || '',
-      migrationCompleted,
-      anonymousAuthDisabled: false,
-    };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, 'public_meta/options');
+      const todasUnidades: PublicUnitOption[] = (meta.unidades || [])
+        .filter((u) => u.ativo && !u.oculto)
+        .slice()
+        .sort((a, b) => Number(a.ordem || 999) - Number(b.ordem || 999))
+        .map((u) => {
+          const sit = sitMap.get(u.id);
+          const disponivel = !sit || sit.situacao !== 'INDISPONIVEL';
+          return {
+            ...u,
+            disponivel,
+            motivoIndisponivel: !disponivel ? sit?.motivo || '' : '',
+          };
+        });
+
+      const res: OpcoesPublicasData = {
+        unidades: todasUnidades.filter((u) => u.disponivel),
+        todasUnidades,
+        militares: meta.militares || [],
+        alas: meta.alas || [],
+        p058Enabled: meta.p058Oculto !== true,
+        p057Marco: meta.p057Marco || '',
+        migrationCompleted,
+        anonymousAuthDisabled: false,
+      };
+      opcoesCache = { data: res, ts: Date.now() };
+      return res;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, 'public_meta/options');
+    }
+  })();
+
+  opcoesInflight = promise;
+  try {
+    return await promise;
+  } finally {
+    opcoesInflight = null;
   }
 }
 
@@ -1085,6 +1161,7 @@ export async function enviarRecebimentoMateriais(
 
   try {
     await batch.commit();
+    invalidarCachePublico(unit.id);
     return { id: recId, quando: agora, repetido: false };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'recebimentos');
@@ -1724,6 +1801,7 @@ export async function enviarRecebimentoViatura(
   });
 
   await batch.commit();
+  invalidarCachePublico(unit.id);
   return { id: recId, quando: agora, repetido: false };
 }
 
@@ -1938,6 +2016,7 @@ export async function movimentarMateriaisTemporario(payload: {
   });
 
   await batch.commit();
+  invalidarCachePublico();
   return { id: loteId, itens: selecionados.length, origem: payload.origem, destino: payload.destino, quando: agora };
 }
 
@@ -2049,6 +2128,7 @@ export async function alterarSituacaoOperacionalServico(payload: {
   });
 
   await batch.commit();
+  invalidarCachePublico();
   return { unidade: unit.id, situacao: payload.situacao, quando: agora };
 }
 
@@ -2129,7 +2209,7 @@ export async function carregarRelatorioCBU(diaAlvo?: string): Promise<RelatorioC
     .filter((r) => r.status === 'ENVIADO' && diaCivilBrt(r.criado_em).chave === dia && p057DepoisMarco(r.criado_em, opcoes.p057Marco))
     .sort((a, b) => String(a.criado_em).localeCompare(String(b.criado_em)));
 
-  const movData = await computarMovimentosAtivos(opcoes.todasUnidades, altPendentes);
+  const mapasCachePreload: Record<string, MaterialItem[]> = {};
   const nomesMaterial: Record<string, string> = {};
   const versoesMap = new Map<string, { mat: VersaoMapaRecord[]; vtr: VersaoMapaRecord[] }>();
 
@@ -2139,11 +2219,23 @@ export async function carregarRelatorioCBU(diaAlvo?: string): Promise<RelatorioC
     versoesMap.set(entry.unidadeId, { mat: entry.mat, vtr: entry.vtr });
     const lastMat = entry.mat[entry.mat.length - 1];
     if (lastMat) {
+      mapasCachePreload[entry.unidadeId] = lastMat.itens as MaterialItem[];
+      versoesMatCache.set(entry.unidadeId, { data: lastMat, ts: Date.now() });
       (lastMat.itens as MaterialItem[]).forEach((it) => {
         nomesMaterial[it.id] = it.nome;
       });
     }
+    const lastVtr = entry.vtr[entry.vtr.length - 1];
+    if (lastVtr) {
+      versoesVtrCache.set(entry.unidadeId, { data: lastVtr, ts: Date.now() });
+    }
   });
+
+  const movData = await computarMovimentosAtivos(
+    opcoes.todasUnidades,
+    altPendentes,
+    mapasCachePreload
+  );
 
   const nomesViatura = Object.fromEntries(VIATURA_ITENS_PADRAO.map((i) => [i.id, i.nome]));
   const ativosIds = new Set(unidadesAtivas.map((u) => u.id));
@@ -2202,8 +2294,9 @@ export async function carregarRelatorioCBU(diaAlvo?: string): Promise<RelatorioC
   altHoje
     .filter((a) => diaCivilBrt(a.criado_em).chave === dia && p057DepoisMarco(a.criado_em, opcoes.p057Marco))
     .forEach((a) => {
+      const isAdminConv = String(a.recebimento_id || '').startsWith('ADMIN');
       const rec = mrById[a.recebimento_id];
-      if (!rec) return;
+      if (!rec && !isAdminConv) return;
       detalhes.push({
         unidade: nomeUnidade(a.unidade),
         modalidade: 'MATERIAIS',
@@ -2211,8 +2304,8 @@ export async function carregarRelatorioCBU(diaAlvo?: string): Promise<RelatorioC
         descricao: a.descricao_original,
         quantidade: a.quantidade_encontrada,
         status: a.status,
-        militar: rec.militar_nome,
-        ala: rec.ala_nome,
+        militar: rec ? rec.militar_nome : 'Administração',
+        ala: rec ? rec.ala_nome : 'Administrativo',
         quando: a.criado_em,
       });
     });
@@ -2220,8 +2313,9 @@ export async function carregarRelatorioCBU(diaAlvo?: string): Promise<RelatorioC
   ovHoje
     .filter((o) => diaCivilBrt(o.criado_em).chave === dia && p057DepoisMarco(o.criado_em, opcoes.p057Marco))
     .forEach((o) => {
+      const isAdminConv = String(o.recebimento_id || '').startsWith('ADMIN');
       const rec = vrById[o.recebimento_id];
-      if (!rec) return;
+      if (!rec && !isAdminConv) return;
       detalhes.push({
         unidade: nomeUnidade(o.unidade),
         modalidade: 'VIATURA',
@@ -2229,8 +2323,8 @@ export async function carregarRelatorioCBU(diaAlvo?: string): Promise<RelatorioC
         descricao: o.descricao_original,
         quantidade: '',
         status: o.status,
-        militar: rec.militar_nome,
-        ala: rec.ala_nome,
+        militar: rec ? rec.militar_nome : 'Administração',
+        ala: rec ? rec.ala_nome : 'Administrativo',
         quando: o.criado_em,
       });
     });

@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  ArrowRightLeft,
   Camera,
   CheckCircle2,
   Edit3,
@@ -8,6 +9,7 @@ import {
   FolderPlus,
   Layers,
   Loader2,
+  MessageSquarePlus,
   Plus,
   Power,
   Search,
@@ -30,6 +32,8 @@ import {
   carregarCatalogoUnidadeAdmin,
   carregarChecklistViaturaAdmin,
   carregarFotosMaterialAdmin,
+  converterObservacaoEmAlteracaoMaterialAdmin,
+  converterObservacaoEmOcorrenciaViaturaAdmin,
   criarCompartimentoCatalogoAdmin,
   ocultarMaterialCatalogoAdmin,
   salvarComposicaoConjuntoAdmin,
@@ -41,12 +45,14 @@ import {
 } from '../../services/adminService';
 import type { MaterialItem, UnidadeRecord, ViaturaCheckItem } from '../../types/domain';
 import { Modal } from '../Modal';
+import { RealocarMaterialModal, type RealocarMaterialTarget } from './RealocarMaterialModal';
 
 interface AdminCatalogoTabProps {
   unidades: UnidadeRecord[];
+  onRefreshPainel?: () => Promise<void>;
 }
 
-export function AdminCatalogoTab({ unidades }: AdminCatalogoTabProps) {
+export function AdminCatalogoTab({ unidades, onRefreshPainel }: AdminCatalogoTabProps) {
   const [subTab, setSubTab] = useState<'materiais' | 'viaturas'>('materiais');
 
   const unidadesMat = useMemo(
@@ -103,6 +109,20 @@ export function AdminCatalogoTab({ unidades }: AdminCatalogoTabProps) {
   const [fotoModalItem, setFotoModalItem] = useState<MaterialItem | null>(null);
   const [fotosInfo, setFotosInfo] = useState<Awaited<ReturnType<typeof carregarFotosMaterialAdmin>> | null>(null);
   const [loadingFotos, setLoadingFotos] = useState(false);
+
+  // Modal de realocação unificada (1 passo)
+  const [realocarTarget, setRealocarTarget] = useState<RealocarMaterialTarget | null>(null);
+
+  // Modal de conversão de observação oficial -> alteração pendente
+  const [convModal, setConvModal] = useState<{
+    modalidade: 'MATERIAL' | 'VIATURA';
+    unidade: string;
+    versaoId: string;
+    itemId: string;
+    itemNome: string;
+  } | null>(null);
+  const [convTexto, setConvTexto] = useState('');
+  const [convTipo, setConvTipo] = useState<'CONDICAO' | 'QUANTIDADE'>('CONDICAO');
 
   const carregar = useCallback(async (uid: string) => {
     if (!uid) {
@@ -422,6 +442,47 @@ export function AdminCatalogoTab({ unidades }: AdminCatalogoTabProps) {
     }
   };
 
+  const confirmarConversaoObservacao = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!convModal) return;
+    setBusy(true);
+    setError('');
+    setFeedback('');
+    try {
+      if (convModal.modalidade === 'MATERIAL') {
+        const res = await converterObservacaoEmAlteracaoMaterialAdmin({
+          unidade: convModal.unidade,
+          versaoId: convModal.versaoId,
+          itemId: convModal.itemId,
+          tipo: convTipo,
+          descricao: convTexto,
+        });
+        setFeedback(
+          `Observação de "${convModal.itemNome}" convertida em alteração pendente (versão #${res.numero}).`
+        );
+        setConvModal(null);
+        await carregar(convModal.unidade);
+      } else {
+        const res = await converterObservacaoEmOcorrenciaViaturaAdmin({
+          unidade: convModal.unidade,
+          versaoId: convModal.versaoId,
+          itemId: convModal.itemId,
+          descricao: convTexto,
+        });
+        setFeedback(
+          `Observação de "${convModal.itemNome}" convertida em ocorrência aberta da viatura (versão #${res.numero}).`
+        );
+        setConvModal(null);
+        await carregarViatura(convModal.unidade);
+      }
+      if (onRefreshPainel) await onRefreshPainel();
+    } catch (err) {
+      setError(traduzirErroAmigavel(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const conjuntosMesmoGrupo = useMemo(() => {
     if (!catalogo) return [];
     return catalogo.itens.filter(
@@ -554,18 +615,42 @@ export function AdminCatalogoTab({ unidades }: AdminCatalogoTabProps) {
                         <p className="text-xs text-[#556b65]">Sem observação oficial publicada.</p>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => {
-                        setVtrEditItem(it);
-                        setVtrObsDraft(it.observacaoOficial || '');
-                      }}
-                      className="min-h-[38px] shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-[#d4deda] bg-white hover:bg-[#f4f7f5] px-3 text-xs font-semibold text-[#14221f]"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      Editar observação
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {it.observacaoOficial?.trim() && !aberta && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setError('');
+                            setFeedback('');
+                            setConvTexto(it.observacaoOficial || '');
+                            setConvModal({
+                              modalidade: 'VIATURA',
+                              unidade: vtrChecklist.unidade,
+                              versaoId: vtrChecklist.versao.id,
+                              itemId: it.id,
+                              itemNome: nomeItemViaturaLimpo(it.nome),
+                            });
+                          }}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 px-3 text-xs font-semibold text-[#9e5a08]"
+                        >
+                          <MessageSquarePlus className="w-3.5 h-3.5" />
+                          Converter em Alteração
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setVtrEditItem(it);
+                          setVtrObsDraft(it.observacaoOficial || '');
+                        }}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-[#d4deda] bg-white hover:bg-[#f4f7f5] px-3 text-xs font-semibold text-[#14221f]"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Editar observação
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -724,6 +809,65 @@ export function AdminCatalogoTab({ unidades }: AdminCatalogoTabProps) {
 
                 {!it.oculto && (
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {it.ativoBool && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setError('');
+                          setFeedback('');
+                          const unObj = unidades.find((u) => u.id === catalogo.unidade);
+                          const conjPai = it.conjuntoId
+                            ? catalogo.itens.find((c) => c.id === it.conjuntoId)
+                            : undefined;
+                          const compCount = it.ehConjunto
+                            ? catalogo.itens.filter((c) => c.conjuntoId === it.id).length
+                            : 0;
+                          setRealocarTarget({
+                            id: it.id,
+                            nome: tituloExibicao(it),
+                            unidade: catalogo.unidade,
+                            unidadeNome: unObj?.nome || catalogo.unidade,
+                            versaoId: catalogo.versao.id,
+                            grupo: it.grupo,
+                            conjuntoId: it.conjuntoId,
+                            conjuntoNome: conjPai ? tituloExibicao(conjPai) : undefined,
+                            ehConjunto: it.ehConjunto === true,
+                            componentesVinculadosCount: compCount,
+                            quantidadeOficial: it.quantidade ?? null,
+                            observacaoOficialAtual: it.observacaoOficial || '',
+                            temPendenciaAberta: pend,
+                          });
+                        }}
+                        className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-[#27564d] bg-[#f4f7f5] hover:bg-[#e6efec] px-2.5 text-xs font-semibold text-[#1b3d37]"
+                      >
+                        <ArrowRightLeft className="w-3.5 h-3.5" />
+                        Mover / Realocar
+                      </button>
+                    )}
+                    {it.ativoBool && Boolean(obs) && !pend && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setError('');
+                          setFeedback('');
+                          setConvTexto(it.observacaoOficial || obs);
+                          setConvTipo('CONDICAO');
+                          setConvModal({
+                            modalidade: 'MATERIAL',
+                            unidade: catalogo.unidade,
+                            versaoId: catalogo.versao.id,
+                            itemId: it.id,
+                            itemNome: tituloExibicao(it),
+                          });
+                        }}
+                        className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 px-2.5 text-xs font-semibold text-[#9e5a08]"
+                      >
+                        <MessageSquarePlus className="w-3.5 h-3.5" />
+                        Converter em Alteração
+                      </button>
+                    )}
                     {it.ativoBool && (
                       <button
                         type="button"
@@ -1193,6 +1337,84 @@ export function AdminCatalogoTab({ unidades }: AdminCatalogoTabProps) {
             )}
           </div>
         ) : null}
+      </Modal>
+
+      <RealocarMaterialModal
+        open={Boolean(realocarTarget)}
+        onClose={() => setRealocarTarget(null)}
+        unidades={unidades}
+        item={realocarTarget}
+        onSuccess={async (msg) => {
+          setFeedback(msg);
+          if (catalogo) await carregar(catalogo.unidade);
+          if (onRefreshPainel) await onRefreshPainel();
+        }}
+      />
+
+      <Modal
+        open={Boolean(convModal)}
+        title={`Converter Observação em Alteração — ${convModal?.itemNome || ''}`}
+        onClose={() => setConvModal(null)}
+        maxWidthClass="max-w-lg"
+      >
+        {convModal && (
+          <form onSubmit={confirmarConversaoObservacao} className="space-y-4">
+            <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-[#14221f] leading-relaxed">
+              Esta ação <strong>limpa a observação oficial publicada</strong> no mapa e cria imediatamente uma{' '}
+              <strong>pendência em aberto</strong>, aparecendo para conferência nas telas de recebimento e relatórios como
+              qualquer alteração registrada em serviço.
+            </div>
+
+            {convModal.modalidade === 'MATERIAL' && (
+              <div>
+                <label className="block text-xs font-semibold text-[#14221f] mb-1">
+                  Tipo de pendência a gerar
+                </label>
+                <select
+                  value={convTipo}
+                  onChange={(e) => setConvTipo(e.target.value as 'CONDICAO' | 'QUANTIDADE')}
+                  className="w-full min-h-[40px] rounded-lg border border-[#d4deda] bg-white px-3 text-sm"
+                >
+                  <option value="CONDICAO">Condição / Avaria</option>
+                  <option value="QUANTIDADE">Diferença de Quantidade</option>
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-[#14221f] mb-1">
+                Texto da alteração pendente (editável antes de converter)
+              </label>
+              <textarea
+                required
+                rows={4}
+                maxLength={convModal.modalidade === 'VIATURA' ? 500 : 800}
+                value={convTexto}
+                onChange={(e) => setConvTexto(e.target.value)}
+                className="w-full rounded-lg border border-[#d4deda] p-2.5 text-sm"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConvModal(null)}
+                className="min-h-[40px] rounded-lg border border-[#d4deda] px-4 text-xs font-semibold text-[#556b65]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={busy || !convTexto.trim()}
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#27564d] hover:bg-[#1b3d37] text-white px-4 text-xs font-semibold disabled:opacity-60"
+              >
+                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <MessageSquarePlus className="w-4 h-4" />}
+                Confirmar Conversão
+              </button>
+            </div>
+          </form>
+        )}
       </Modal>
     </div>
   );
