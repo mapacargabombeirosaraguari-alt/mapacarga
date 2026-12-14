@@ -24,6 +24,7 @@ import {
   sanitizeFirestoreData,
   sha256Hex,
   substituirTagLegadaPorAdminCiente,
+  tituloExibicao,
   VIATURA_ITENS_PADRAO,
 } from '../lib/formatters';
 import type {
@@ -1577,6 +1578,7 @@ export interface CatalogoUnidadeData {
   grupos: string[];
   itens: (MaterialItem & { ativoBool: boolean })[];
   pendentesIds: string[];
+  pendentesMap: Record<string, PendenciaAbertaItemResumo>;
 }
 
 export async function carregarCatalogoUnidadeAdmin(unidade: string): Promise<CatalogoUnidadeData> {
@@ -1605,10 +1607,25 @@ export async function carregarCatalogoUnidadeAdmin(unidade: string): Promise<Cat
     ]),
   ];
 
-  const pendentesIds = pendentesSnap.docs
+  const pendentesDocs = pendentesSnap.docs
     .map((d) => d.data() as AlteracaoMaterialRecord)
-    .filter((a) => a.status === 'PENDENTE')
-    .map((a) => a.item_id);
+    .filter((a) => a.status === 'PENDENTE');
+
+  const pendentesIds = pendentesDocs.map((a) => a.item_id);
+  const pendentesMap: Record<string, PendenciaAbertaItemResumo> = {};
+  pendentesDocs.forEach((a) => {
+    if (!pendentesMap[a.item_id]) {
+      pendentesMap[a.item_id] = {
+        id: a.id,
+        tipo: a.tipo,
+        descricao: a.descricao_original,
+        descricaoRecente: a.ultimo_resultado === 'MUDOU' ? a.ultima_observacao || '' : '',
+        quantidade: a.quantidade_encontrada,
+        quantidadeRecente: a.ultimo_resultado === 'MUDOU' ? a.ultima_quantidade || '' : '',
+        verificacoes: Number(a.verificacoes_count || 0),
+      };
+    }
+  });
 
   return {
     unidade,
@@ -1616,6 +1633,7 @@ export async function carregarCatalogoUnidadeAdmin(unidade: string): Promise<Cat
     grupos,
     itens: itens.map((i) => ({ ...i, ativoBool: itemAtivo(i) })),
     pendentesIds,
+    pendentesMap,
   };
 }
 
@@ -2553,12 +2571,27 @@ export async function moverAntiguidadeMilitarAdmin(id: string, novaPosicao: numb
 // 7. TRANSFERÊNCIAS DEFINITIVAS ENTRE MAPAS (P053-R2)
 // ============================================================
 
+export type DecisaoPendenciaRealocacao = 'MANTER' | 'MANTER_AMBOS' | 'APROVAR' | 'RESOLVER';
+
+export interface TransferenciaDefinitivaItemInput {
+  id: string;
+  grupoDestino: string;
+  quantidadeMover?: number | null;
+  observacaoOrigem?: string;
+  observacaoDestino?: string;
+  decisaoPendencia?: DecisaoPendenciaRealocacao;
+  pendenciaOrigemDescricao?: string;
+  pendenciaOrigemQuantidade?: string | number | null;
+  pendenciaDestinoDescricao?: string;
+  pendenciaDestinoQuantidade?: string | number | null;
+}
+
 export async function executarTransferenciaDefinitivaAdmin(payload: {
   origem: string;
   destino: string;
-  itensSelecionados: { id: string; grupoDestino: string }[];
+  itensSelecionados: TransferenciaDefinitivaItemInput[];
   chave: string;
-}): Promise<{ id: string; quantidade: number; pendencias: number }> {
+}): Promise<{ id: string; quantidade: number; pendencias: number; itensDivididos: number }> {
   const { email } = await getAdminAuth();
   if (payload.origem === payload.destino) throw new Error('Origem e destino devem ser diferentes.');
   if (!payload.itensSelecionados.length) throw new Error('Selecione ao menos um material.');
@@ -2573,33 +2606,112 @@ export async function executarTransferenciaDefinitivaAdmin(payload: {
   const acautAtivos = new Set(
     acautSnap.docs.map((d) => d.data() as AcautelamentoRecord).filter((a) => a.status === 'ATIVO').map((a) => a.item_id)
   );
-  const destMap = Object.fromEntries(payload.itensSelecionados.map((x) => [x.id, x.grupoDestino]));
-  const selSet = new Set(payload.itensSelecionados.map((x) => x.id));
+  const selMap = new Map<string, TransferenciaDefinitivaItemInput>();
+  payload.itensSelecionados.forEach((item) => {
+    selMap.set(item.id, item);
+  });
+  const selSet = new Set(selMap.keys());
 
-  const origItens = vOrig.itens as MaterialItem[];
-  const destItens = vDest.itens as MaterialItem[];
-  const movidos = origItens.filter((it) => selSet.has(it.id));
-  if (movidos.length !== selSet.size) throw new Error('Seleção contém itens ausentes da origem.');
-  if (movidos.some((it) => !itemAtivo(it) || it.oculto)) {
+  const origItens: MaterialItem[] = JSON.parse(JSON.stringify(vOrig.itens));
+  const destItens: MaterialItem[] = JSON.parse(JSON.stringify(vDest.itens));
+  const origById = new Map(origItens.map((it) => [it.id, it]));
+
+  const movidosOrig = [...selSet].map((id) => origById.get(id)).filter(Boolean) as MaterialItem[];
+  if (movidosOrig.length !== selSet.size) throw new Error('Seleção contém itens ausentes da origem.');
+  if (movidosOrig.some((it) => !itemAtivo(it) || it.oculto)) {
     throw new Error('Material inativo ou oculto não pode ser transferido.');
   }
-  if (movidos.some((it) => acautAtivos.has(it.id))) {
+  if (movidosOrig.some((it) => acautAtivos.has(it.id))) {
     throw new Error('Há material acautelado. Devolva-o antes de transferir.');
   }
-  movidos.forEach((it) => {
-    if (it.conjuntoId && !selSet.has(it.conjuntoId)) {
-      throw new Error('Componente selecionado sem o conjunto pai. Transfira ambos.');
+
+  const isParcialPorId = new Map<string, boolean>();
+  movidosOrig.forEach((it) => {
+    const inp = selMap.get(it.id)!;
+    const rawQ = inp.quantidadeMover;
+    if (rawQ !== undefined && rawQ !== null) {
+      const q = Number(rawQ);
+      if (!Number.isInteger(q) || q < 1) {
+        throw new Error(`Quantidade inválida para "${tituloExibicao(it)}".`);
+      }
+      if (it.ehConjunto && typeof it.quantidade === 'number' && q !== it.quantidade) {
+        throw new Error(`O conjunto "${tituloExibicao(it)}" deve ser transferido integralmente com seus componentes.`);
+      }
+      if (typeof it.quantidade !== 'number' || q > it.quantidade) {
+        throw new Error(`Quantidade a transferir de "${tituloExibicao(it)}" excede o total disponível (${it.quantidade ?? '-'}).`);
+      }
+      isParcialPorId.set(it.id, !it.ehConjunto && it.quantidade > 1 && q < it.quantidade);
+    } else {
+      isParcialPorId.set(it.id, false);
+    }
+  });
+
+  movidosOrig.forEach((it) => {
+    const inp = selMap.get(it.id)!;
+    const parcial = isParcialPorId.get(it.id) === true;
+    if (it.conjuntoId && !parcial && !selSet.has(it.conjuntoId)) {
+      throw new Error('Componente selecionado sem o conjunto pai. Transfira ambos ou selecione apenas parte da quantidade.');
     }
     if (it.ehConjunto && origItens.some((x) => x.conjuntoId === it.id && !selSet.has(x.id))) {
       throw new Error('Conjunto selecionado sem todos os seus componentes.');
     }
-    if (it.conjuntoId && destMap[it.id] !== destMap[it.conjuntoId]) {
-      throw new Error('Conjunto e componentes devem ir para o mesmo compartimento no destino.');
+    if (it.conjuntoId && !parcial && selSet.has(it.conjuntoId)) {
+      const paiInp = selMap.get(it.conjuntoId);
+      if (paiInp && inp.grupoDestino !== paiInp.grupoDestino) {
+        throw new Error('Conjunto e componentes devem ir para o mesmo compartimento no destino.');
+      }
     }
   });
 
-  const naOrigem = origItens.filter((it) => !selSet.has(it.id));
-  const noDestino = destItens.concat(movidos.map((it) => ({ ...it, grupo: destMap[it.id] })));
+  const naOrigem: MaterialItem[] = [];
+  const movedToDest: MaterialItem[] = [];
+  const origRemainMap = new Map<string, MaterialItem>();
+  const movedDestMap = new Map<string, MaterialItem>();
+  let itensDivididos = 0;
+
+  origItens.forEach((it) => {
+    const inp = selMap.get(it.id);
+    if (!inp) {
+      naOrigem.push(it);
+      return;
+    }
+    const grupoDest = validarTextoAdmin(inp.grupoDestino, 110, true, 'compartimento de destino');
+    const parcial = isParcialPorId.get(it.id) === true;
+
+    if (!parcial) {
+      const moved: MaterialItem = { ...it, grupo: grupoDest };
+      if (inp.observacaoDestino !== undefined) {
+        moved.observacaoOficial = validarTextoAdmin(inp.observacaoDestino, 800, false, 'observação oficial no destino');
+      }
+      movedToDest.push(moved);
+      movedDestMap.set(it.id, moved);
+    } else {
+      itensDivididos += 1;
+      const qtdMover = Number(inp.quantidadeMover);
+      const qtdFica = (it.quantidade as number) - qtdMover;
+      const origRestante: MaterialItem = { ...it, quantidade: qtdFica };
+      if (inp.observacaoOrigem !== undefined) {
+        origRestante.observacaoOficial = validarTextoAdmin(inp.observacaoOrigem, 800, false, 'observação oficial na origem');
+      }
+      naOrigem.push(origRestante);
+      origRemainMap.set(it.id, origRestante);
+
+      const novoItem: MaterialItem = {
+        ...it,
+        id: gerarUid('MAT'),
+        grupo: grupoDest,
+        quantidade: qtdMover,
+      };
+      delete novoItem.conjuntoId;
+      if (inp.observacaoDestino !== undefined) {
+        novoItem.observacaoOficial = validarTextoAdmin(inp.observacaoDestino, 800, false, 'observação oficial no destino');
+      }
+      movedToDest.push(novoItem);
+      movedDestMap.set(it.id, novoItem);
+    }
+  });
+
+  const noDestino = destItens.concat(movedToDest);
   validarVinculosMateriais(naOrigem);
   validarVinculosMateriais(noDestino);
 
@@ -2611,42 +2723,276 @@ export async function executarTransferenciaDefinitivaAdmin(payload: {
   const transId = gerarUid('TRANS');
   const vOrigNovaId = gerarUid('VER');
   const vDestNovaId = gerarUid('VER');
-
   const batch = writeBatch(db);
-  batch.set(doc(db, 'versoes', vOrigNovaId), {
-    id: vOrigNovaId,
-    unidade: payload.origem,
-    numero: Number(vOrig.numero) + 1,
-    criado_em: agora,
-    autor: email,
-    referencia_id: transId,
-    itens: naOrigem,
-  });
-  batch.set(doc(db, 'versoes', vDestNovaId), {
-    id: vDestNovaId,
-    unidade: payload.destino,
-    numero: Number(vDest.numero) + 1,
-    criado_em: agora,
-    autor: email,
-    referencia_id: transId,
-    itens: noDestino,
-  });
+  const pendenciasIdsTransferidas: string[] = [];
 
-  pendsMovidas.forEach((p) => {
-    batch.update(doc(db, 'alteracoes', p.id), { unidade_atual: payload.destino });
-    const pmovId = gerarUid('PMOV');
-    batch.set(doc(db, 'pend_movimentacoes', pmovId), {
-      id: pmovId,
-      transferencia_id: transId,
-      alteracao_id: p.id,
-      item_id: p.item_id,
-      origem: payload.origem,
-      destino: payload.destino,
+  for (const p of pendsMovidas) {
+    const inp = selMap.get(p.item_id)!;
+    const parcial = isParcialPorId.get(p.item_id) === true;
+    const decisao: DecisaoPendenciaRealocacao = inp.decisaoPendencia || 'MANTER';
+    const destItem = movedDestMap.get(p.item_id)!;
+    const origItem = origRemainMap.get(p.item_id);
+
+    if (!parcial) {
+      if (decisao === 'MANTER' || decisao === 'MANTER_AMBOS') {
+        const updateAlt: Record<string, unknown> = { unidade_atual: payload.destino };
+        if (inp.pendenciaDestinoDescricao !== undefined && inp.pendenciaDestinoDescricao.trim()) {
+          const txt = validarTextoAdmin(inp.pendenciaDestinoDescricao, 800, true, 'descrição da pendência');
+          if (p.ultimo_resultado === 'MUDOU') updateAlt.ultima_observacao = txt;
+          else updateAlt.descricao_original = txt;
+        }
+        if (inp.pendenciaDestinoQuantidade !== undefined && inp.pendenciaDestinoQuantidade !== null && String(inp.pendenciaDestinoQuantidade).trim() !== '') {
+          const qStr = String(inp.pendenciaDestinoQuantidade).trim().slice(0, 20);
+          if (p.ultimo_resultado === 'MUDOU') updateAlt.ultima_quantidade = qStr;
+          else updateAlt.quantidade_encontrada = qStr;
+        }
+        batch.update(doc(db, 'alteracoes', p.id), sanitizeFirestoreData(updateAlt));
+        const pmovId = gerarUid('PMOV');
+        batch.set(
+          doc(db, 'pend_movimentacoes', pmovId),
+          sanitizeFirestoreData({
+            id: pmovId,
+            transferencia_id: transId,
+            alteracao_id: p.id,
+            item_id: p.item_id,
+            origem: payload.origem,
+            destino: payload.destino,
+            criado_em: agora,
+          })
+        );
+        pendenciasIdsTransferidas.push(p.id);
+      } else if (decisao === 'APROVAR') {
+        const descrBase =
+          inp.observacaoDestino !== undefined
+            ? inp.observacaoDestino
+            : inp.pendenciaDestinoDescricao ?? p.ultima_observacao ?? p.descricao_original;
+        const descr = validarTextoAdmin(descrBase, 800, p.tipo === 'CONDICAO', 'observação oficial da alteração');
+        if (p.tipo === 'QUANTIDADE') {
+          const rawQ =
+            inp.pendenciaDestinoQuantidade !== undefined && inp.pendenciaDestinoQuantidade !== null && String(inp.pendenciaDestinoQuantidade).trim() !== ''
+              ? inp.pendenciaDestinoQuantidade
+              : p.ultima_quantidade || p.quantidade_encontrada;
+          const n = Number(rawQ);
+          if (!Number.isInteger(n) || n < 0 || n > 99999) {
+            throw new Error('Quantidade oficial inválida ao aprovar pendência.');
+          }
+          destItem.quantidade = n;
+        } else if (p.tipo === 'CONDICAO') {
+          destItem.condicao = descr ? 'COM_ALTERACAO' : 'CONFORME';
+        }
+        destItem.observacaoOficial = descr;
+        batch.update(
+          doc(db, 'alteracoes', p.id),
+          sanitizeFirestoreData({
+            status: 'APROVADA',
+            unidade_atual: payload.destino,
+            descricao_aprovada: descr || 'NORMALIZADA / SEM OBSERVAÇÃO',
+            analisado_em: agora,
+            versao_aprovada: vDestNovaId,
+          })
+        );
+      } else if (decisao === 'RESOLVER') {
+        const obsDest =
+          inp.observacaoDestino !== undefined
+            ? validarTextoAdmin(inp.observacaoDestino, 800, false, 'observação oficial no destino')
+            : '';
+        destItem.observacaoOficial = obsDest;
+        if (destItem.condicao === 'COM_ALTERACAO' || p.tipo === 'CONDICAO') {
+          destItem.condicao = obsDest ? 'COM_ALTERACAO' : 'CONFORME';
+        }
+        batch.update(
+          doc(db, 'alteracoes', p.id),
+          sanitizeFirestoreData({
+            status: 'APROVADA',
+            unidade_atual: payload.destino,
+            descricao_aprovada: 'SOLUCIONADA DURANTE TRANSFERÊNCIA',
+            analisado_em: agora,
+            versao_aprovada: vDestNovaId,
+          })
+        );
+      }
+    } else {
+      // Transferência parcial: p originalmente pertence ao item na origem (origItem)
+      if (decisao === 'MANTER' || decisao === 'MANTER_AMBOS') {
+        const updateOrigAlt: Record<string, unknown> = {};
+        if (inp.pendenciaOrigemDescricao !== undefined && inp.pendenciaOrigemDescricao.trim()) {
+          const txt = validarTextoAdmin(inp.pendenciaOrigemDescricao, 800, true, 'descrição da pendência na origem');
+          if (p.ultimo_resultado === 'MUDOU') updateOrigAlt.ultima_observacao = txt;
+          else updateOrigAlt.descricao_original = txt;
+        }
+        if (inp.pendenciaOrigemQuantidade !== undefined && inp.pendenciaOrigemQuantidade !== null && String(inp.pendenciaOrigemQuantidade).trim() !== '') {
+          const qStr = String(inp.pendenciaOrigemQuantidade).trim().slice(0, 20);
+          if (p.ultimo_resultado === 'MUDOU') updateOrigAlt.ultima_quantidade = qStr;
+          else updateOrigAlt.quantidade_encontrada = qStr;
+        }
+        if (Object.keys(updateOrigAlt).length > 0) {
+          batch.update(doc(db, 'alteracoes', p.id), sanitizeFirestoreData(updateOrigAlt));
+        }
+
+        if (decisao === 'MANTER_AMBOS') {
+          const altDestId = gerarUid('ALT');
+          const descDest = validarTextoAdmin(
+            inp.pendenciaDestinoDescricao?.trim() ||
+              inp.pendenciaOrigemDescricao?.trim() ||
+              p.ultima_observacao ||
+              p.descricao_original,
+            800,
+            true,
+            'descrição da pendência no destino'
+          );
+          const qtdDestStr = String(
+            inp.pendenciaDestinoQuantidade !== undefined && inp.pendenciaDestinoQuantidade !== null && String(inp.pendenciaDestinoQuantidade).trim() !== ''
+              ? inp.pendenciaDestinoQuantidade
+              : destItem.quantidade ?? p.ultima_quantidade ?? p.quantidade_encontrada ?? ''
+          )
+            .trim()
+            .slice(0, 20);
+
+          const novaAltDest: AlteracaoMaterialRecord = sanitizeFirestoreData({
+            id: altDestId,
+            recebimento_id: `ADMIN_SPLIT_${altDestId}`,
+            unidade: payload.destino,
+            unidade_atual: payload.destino,
+            item_id: destItem.id,
+            tipo: p.tipo,
+            quantidade_encontrada: qtdDestStr,
+            descricao_original: descDest,
+            origem_ala: p.origem_ala || 'Administração (Divisão de Carga)',
+            criado_em: agora,
+            status: 'PENDENTE',
+            verificacoes_count: 0,
+          });
+          batch.set(doc(db, 'alteracoes', altDestId), novaAltDest);
+
+          const pmovId = gerarUid('PMOV');
+          batch.set(
+            doc(db, 'pend_movimentacoes', pmovId),
+            sanitizeFirestoreData({
+              id: pmovId,
+              transferencia_id: transId,
+              alteracao_id: altDestId,
+              item_id: destItem.id,
+              origem: payload.origem,
+              destino: payload.destino,
+              criado_em: agora,
+            })
+          );
+          pendenciasIdsTransferidas.push(altDestId);
+        }
+      } else if (decisao === 'APROVAR') {
+        const obsOrig =
+          inp.observacaoOrigem !== undefined
+            ? validarTextoAdmin(inp.observacaoOrigem, 800, false, 'observação oficial na origem')
+            : inp.pendenciaOrigemDescricao !== undefined
+              ? validarTextoAdmin(inp.pendenciaOrigemDescricao, 800, false, 'observação oficial na origem')
+              : origItem?.observacaoOficial || '';
+        const obsDest =
+          inp.observacaoDestino !== undefined
+            ? validarTextoAdmin(inp.observacaoDestino, 800, false, 'observação oficial no destino')
+            : inp.pendenciaDestinoDescricao !== undefined
+              ? validarTextoAdmin(inp.pendenciaDestinoDescricao, 800, false, 'observação oficial no destino')
+              : '';
+        if (p.tipo === 'QUANTIDADE') {
+          if (
+            origItem &&
+            inp.pendenciaOrigemQuantidade !== undefined &&
+            inp.pendenciaOrigemQuantidade !== null &&
+            String(inp.pendenciaOrigemQuantidade).trim() !== ''
+          ) {
+            const nOrig = Number(inp.pendenciaOrigemQuantidade);
+            if (!Number.isInteger(nOrig) || nOrig < 0 || nOrig > 99999) {
+              throw new Error('Quantidade oficial de origem inválida ao aprovar pendência.');
+            }
+            origItem.quantidade = nOrig;
+          }
+          if (
+            inp.pendenciaDestinoQuantidade !== undefined &&
+            inp.pendenciaDestinoQuantidade !== null &&
+            String(inp.pendenciaDestinoQuantidade).trim() !== ''
+          ) {
+            const nDest = Number(inp.pendenciaDestinoQuantidade);
+            if (!Number.isInteger(nDest) || nDest < 0 || nDest > 99999) {
+              throw new Error('Quantidade oficial de destino inválida ao aprovar pendência.');
+            }
+            destItem.quantidade = nDest;
+          }
+        } else if (p.tipo === 'CONDICAO') {
+          if (origItem) origItem.condicao = obsOrig ? 'COM_ALTERACAO' : 'CONFORME';
+          destItem.condicao = obsDest ? 'COM_ALTERACAO' : 'CONFORME';
+        }
+        if (origItem) {
+          origItem.observacaoOficial = obsOrig;
+        }
+        destItem.observacaoOficial = obsDest;
+        batch.update(
+          doc(db, 'alteracoes', p.id),
+          sanitizeFirestoreData({
+            status: 'APROVADA',
+            unidade_atual: payload.origem,
+            descricao_aprovada: obsOrig || obsDest || 'DIVISÃO PARCIAL APROVADA',
+            analisado_em: agora,
+            versao_aprovada: vOrigNovaId,
+          })
+        );
+      } else if (decisao === 'RESOLVER') {
+        const obsOrig =
+          inp.observacaoOrigem !== undefined
+            ? validarTextoAdmin(inp.observacaoOrigem, 800, false, 'observação oficial na origem')
+            : '';
+        const obsDest =
+          inp.observacaoDestino !== undefined
+            ? validarTextoAdmin(inp.observacaoDestino, 800, false, 'observação oficial no destino')
+            : '';
+        if (origItem) {
+          origItem.observacaoOficial = obsOrig;
+          if (origItem.condicao === 'COM_ALTERACAO' || p.tipo === 'CONDICAO') {
+            origItem.condicao = obsOrig ? 'COM_ALTERACAO' : 'CONFORME';
+          }
+        }
+        destItem.observacaoOficial = obsDest;
+        if (destItem.condicao === 'COM_ALTERACAO' || p.tipo === 'CONDICAO') {
+          destItem.condicao = obsDest ? 'COM_ALTERACAO' : 'CONFORME';
+        }
+        batch.update(
+          doc(db, 'alteracoes', p.id),
+          sanitizeFirestoreData({
+            status: 'APROVADA',
+            unidade_atual: payload.origem,
+            descricao_aprovada: 'SOLUCIONADA DURANTE TRANSFERÊNCIA PARCIAL',
+            analisado_em: agora,
+            versao_aprovada: vOrigNovaId,
+          })
+        );
+      }
+    }
+  }
+
+  batch.set(
+    doc(db, 'versoes', vOrigNovaId),
+    sanitizeFirestoreData({
+      id: vOrigNovaId,
+      unidade: payload.origem,
+      numero: Number(vOrig.numero) + 1,
       criado_em: agora,
-    });
-  });
+      autor: email,
+      referencia_id: transId,
+      itens: naOrigem,
+    })
+  );
+  batch.set(
+    doc(db, 'versoes', vDestNovaId),
+    sanitizeFirestoreData({
+      id: vDestNovaId,
+      unidade: payload.destino,
+      numero: Number(vDest.numero) + 1,
+      criado_em: agora,
+      autor: email,
+      referencia_id: transId,
+      itens: noDestino,
+    })
+  );
 
-  const regTrans: TransferenciaRecord = {
+  const regTrans: TransferenciaRecord = sanitizeFirestoreData({
     id: transId,
     chave: payload.chave,
     origem: payload.origem,
@@ -2658,30 +3004,47 @@ export async function executarTransferenciaDefinitivaAdmin(payload: {
     status: 'CONCLUIDA',
     itens: {
       ids: [...selSet],
-      pendencias: pendsMovidas.map((x) => x.id),
-      gruposDestino: payload.itensSelecionados,
+      pendencias: pendenciasIdsTransferidas,
+      gruposDestino: payload.itensSelecionados.map((x) => ({
+        id: x.id,
+        grupoDestino: x.grupoDestino,
+        quantidadeMover: x.quantidadeMover ?? null,
+      })),
     },
     criado_em: agora,
     concluido_em: agora,
-  };
-  batch.set(doc(db, 'transferencias', transId), regTrans);
-  batch.set(doc(db, 'auditoria', gerarUid('EVT')), {
-    id: gerarUid('EVT'),
-    evento: 'P053_PENDENCIAS_TRANSFERIDAS',
-    entidade: 'TRANSFERENCIA',
-    entidade_id: transId,
-    responsavel: email,
-    momento: agora,
-    detalhes: { origem: payload.origem, destino: payload.destino, materiais: movidos.length, pendencias: pendsMovidas.length },
   });
+  batch.set(doc(db, 'transferencias', transId), regTrans);
+  const evtId = gerarUid('EVT');
+  batch.set(
+    doc(db, 'auditoria', evtId),
+    sanitizeFirestoreData({
+      id: evtId,
+      evento: 'P053_PENDENCIAS_TRANSFERIDAS',
+      entidade: 'TRANSFERENCIA',
+      entidade_id: transId,
+      responsavel: email,
+      momento: agora,
+      detalhes: {
+        origem: payload.origem,
+        destino: payload.destino,
+        materiais: movedToDest.length,
+        itensDivididos,
+        pendencias: pendsMovidas.length,
+      },
+    })
+  );
 
   await batch.commit();
   invalidarCacheAdmin(payload.origem);
   invalidarCacheAdmin(payload.destino);
-  return { id: transId, quantidade: movidos.length, pendencias: pendsMovidas.length };
+  return {
+    id: transId,
+    quantidade: movedToDest.length,
+    pendencias: pendsMovidas.length,
+    itensDivididos,
+  };
 }
-
-export type DecisaoPendenciaRealocacao = 'MANTER' | 'APROVAR' | 'RESOLVER';
 
 export interface PendenciaAbertaItemResumo {
   id: string;
@@ -2724,10 +3087,17 @@ export async function realocarMaterialUnificadoAdmin(payload: {
   grupoDestino: string;
   novoGrupoCriado?: boolean;
   conjuntoDestinoId?: string;
+  quantidadeMover?: number | null;
+  observacaoOrigem?: string;
+  observacaoDestino?: string;
   motivo?: string;
   decisaoPendencia?: DecisaoPendenciaRealocacao;
   pendenciaDescricaoOficial?: string;
   pendenciaQuantidadeOficial?: number | string | null;
+  pendenciaOrigemDescricao?: string;
+  pendenciaOrigemQuantidade?: number | string | null;
+  pendenciaDestinoDescricao?: string;
+  pendenciaDestinoQuantidade?: number | string | null;
 }): Promise<{
   unidadeOrigem: string;
   unidadeDestino: string;
@@ -2736,6 +3106,8 @@ export async function realocarMaterialUnificadoAdmin(payload: {
   movidosCount: number;
   pendenciasTratadas: number;
   transferenciaId?: string;
+  splitRealizado: boolean;
+  novoItemId?: string;
 }> {
   const { email } = await getAdminAuth();
   const unidadeOrigem = validarTextoAdmin(payload.unidadeOrigem, 80, true, 'unidade de origem');
@@ -2774,13 +3146,31 @@ export async function realocarMaterialUnificadoAdmin(payload: {
     throw new Error('Um conjunto não pode ser vinculado dentro de outro conjunto.');
   }
 
+  const qtdTotal = typeof alvo.quantidade === 'number' ? alvo.quantidade : null;
+  let isParcial = false;
+  let qtdMoverNum: number | null = null;
+  if (payload.quantidadeMover !== undefined && payload.quantidadeMover !== null) {
+    const q = Number(payload.quantidadeMover);
+    if (!Number.isInteger(q) || q < 1) {
+      throw new Error('A quantidade a movimentar deve ser um número inteiro maior que zero.');
+    }
+    if (alvo.ehConjunto && qtdTotal !== null && q !== qtdTotal) {
+      throw new Error('Conjuntos devem ser movimentados integralmente com seus componentes.');
+    }
+    if (qtdTotal === null || q > qtdTotal) {
+      throw new Error('A quantidade a movimentar não pode exceder a quantidade disponível na origem.');
+    }
+    qtdMoverNum = q;
+    isParcial = !alvo.ehConjunto && qtdTotal > 1 && q < qtdTotal;
+  }
+
   const movidosSet = new Set<string>([alvo.id]);
   if (alvo.ehConjunto) {
     origItens
       .filter((x) => x.conjuntoId === alvo.id)
       .forEach((child) => movidosSet.add(child.id));
   }
-  const movidos = origItens.filter((x) => movidosSet.has(x.id));
+  const movidosOrig = origItens.filter((x) => movidosSet.has(x.id));
 
   if (!mesmaUnidade && acautSnap) {
     const acautAtivos = new Set(
@@ -2789,7 +3179,7 @@ export async function realocarMaterialUnificadoAdmin(payload: {
         .filter((a) => a.status === 'ATIVO')
         .map((a) => a.item_id)
     );
-    if (movidos.some((it) => acautAtivos.has(it.id))) {
+    if (movidosOrig.some((it) => acautAtivos.has(it.id))) {
       throw new Error('Este material (ou componente do conjunto) está acautelado. Registre a devolução antes de transferir de unidade.');
     }
   }
@@ -2829,9 +3219,18 @@ export async function realocarMaterialUnificadoAdmin(payload: {
     .filter((a) => a.status === 'PENDENTE' && movidosSet.has(a.item_id));
 
   const decisao: DecisaoPendenciaRealocacao = payload.decisaoPendencia || 'MANTER';
-  if (pendsMovidas.length > 0 && !['MANTER', 'APROVAR', 'RESOLVER'].includes(decisao)) {
+  if (pendsMovidas.length > 0 && !['MANTER', 'MANTER_AMBOS', 'APROVAR', 'RESOLVER'].includes(decisao)) {
     throw new Error('Escolha como tratar a alteração pendente durante a realocação.');
   }
+
+  const obsOrigValidada =
+    payload.observacaoOrigem !== undefined
+      ? validarTextoAdmin(payload.observacaoOrigem, 800, false, 'observação oficial na origem')
+      : undefined;
+  const obsDestValidada =
+    payload.observacaoDestino !== undefined
+      ? validarTextoAdmin(payload.observacaoDestino, 800, false, 'observação oficial no destino')
+      : undefined;
 
   const agora = new Date().toISOString();
   const vOrigNovaId = gerarUid('VER');
@@ -2839,83 +3238,305 @@ export async function realocarMaterialUnificadoAdmin(payload: {
   const transId = mesmaUnidade ? undefined : gerarUid('TRANS');
   const batch = writeBatch(db);
 
-  // Atualizar localização e vínculo nos itens movidos
-  movidos.forEach((it) => {
-    it.grupo = grupoDestino;
-    if (it.id === alvo.id && !it.ehConjunto) {
-      if (conjuntoDestinoId) {
-        it.conjuntoId = conjuntoDestinoId;
-      } else {
-        delete it.conjuntoId;
-      }
-    }
-  });
+  let itemDestinoPrincipal: MaterialItem;
+  let movidosDestinoLista: MaterialItem[];
 
-  // Tratar pendências vinculadas aos itens movidos
+  if (isParcial && qtdMoverNum !== null && qtdTotal !== null) {
+    alvo.quantidade = qtdTotal - qtdMoverNum;
+    if (obsOrigValidada !== undefined) {
+      alvo.observacaoOficial = obsOrigValidada;
+    }
+
+    const novoItem: MaterialItem = JSON.parse(JSON.stringify(alvo));
+    novoItem.id = gerarUid('MAT');
+    novoItem.quantidade = qtdMoverNum;
+    novoItem.grupo = grupoDestino;
+    if (conjuntoDestinoId) {
+      novoItem.conjuntoId = conjuntoDestinoId;
+    } else {
+      delete novoItem.conjuntoId;
+    }
+    if (obsDestValidada !== undefined) {
+      novoItem.observacaoOficial = obsDestValidada;
+    }
+    itemDestinoPrincipal = novoItem;
+    movidosDestinoLista = [novoItem];
+
+    if (mesmaUnidade) {
+      origItens.push(novoItem);
+    }
+  } else {
+    movidosOrig.forEach((it) => {
+      it.grupo = grupoDestino;
+      if (it.id === alvo.id && !it.ehConjunto) {
+        if (conjuntoDestinoId) {
+          it.conjuntoId = conjuntoDestinoId;
+        } else {
+          delete it.conjuntoId;
+        }
+        if (obsDestValidada !== undefined) {
+          it.observacaoOficial = obsDestValidada;
+        }
+      }
+    });
+    itemDestinoPrincipal = alvo;
+    movidosDestinoLista = movidosOrig;
+  }
+
+  const pendenciasTransIds: string[] = [];
+
+  // Tratar pendências vinculadas aos itens movidos/divididos
   for (const p of pendsMovidas) {
-    const itemRef = movidos.find((x) => x.id === p.item_id)!;
-    if (decisao === 'MANTER') {
-      if (!mesmaUnidade) {
-        batch.update(doc(db, 'alteracoes', p.id), { unidade_atual: unidadeDestino });
-        const pmovId = gerarUid('PMOV');
-        batch.set(
-          doc(db, 'pend_movimentacoes', pmovId),
+    if (!isParcial) {
+      const itemRef = movidosDestinoLista.find((x) => x.id === p.item_id)!;
+      if (decisao === 'MANTER' || decisao === 'MANTER_AMBOS') {
+        const updateAlt: Record<string, unknown> = {};
+        if (!mesmaUnidade) {
+          updateAlt.unidade_atual = unidadeDestino;
+        }
+        const descEditada =
+          p.item_id === alvo.id
+            ? payload.pendenciaOrigemDescricao ?? payload.pendenciaDestinoDescricao
+            : undefined;
+        const qtyEditada =
+          p.item_id === alvo.id
+            ? payload.pendenciaOrigemQuantidade ?? payload.pendenciaDestinoQuantidade
+            : undefined;
+        if (descEditada !== undefined && descEditada.trim()) {
+          const txt = validarTextoAdmin(descEditada, 800, true, 'descrição da pendência');
+          if (p.ultimo_resultado === 'MUDOU') updateAlt.ultima_observacao = txt;
+          else updateAlt.descricao_original = txt;
+        }
+        if (qtyEditada !== undefined && qtyEditada !== null && String(qtyEditada).trim() !== '') {
+          const qStr = String(qtyEditada).trim().slice(0, 20);
+          if (p.ultimo_resultado === 'MUDOU') updateAlt.ultima_quantidade = qStr;
+          else updateAlt.quantidade_encontrada = qStr;
+        }
+        if (Object.keys(updateAlt).length > 0) {
+          batch.update(doc(db, 'alteracoes', p.id), sanitizeFirestoreData(updateAlt));
+        }
+        if (!mesmaUnidade) {
+          const pmovId = gerarUid('PMOV');
+          batch.set(
+            doc(db, 'pend_movimentacoes', pmovId),
+            sanitizeFirestoreData({
+              id: pmovId,
+              transferencia_id: transId || '',
+              alteracao_id: p.id,
+              item_id: p.item_id,
+              origem: unidadeOrigem,
+              destino: unidadeDestino,
+              criado_em: agora,
+            })
+          );
+          pendenciasTransIds.push(p.id);
+        }
+      } else if (decisao === 'APROVAR') {
+        const isPrimary = p.item_id === alvo.id;
+        const descrBase = isPrimary
+          ? obsDestValidada !== undefined
+            ? obsDestValidada
+            : payload.pendenciaDescricaoOficial ?? p.ultima_observacao ?? p.descricao_original
+          : p.ultima_observacao || p.descricao_original;
+        const descr = validarTextoAdmin(descrBase, 800, p.tipo === 'CONDICAO', 'observação oficial da alteração');
+        if (p.tipo === 'QUANTIDADE') {
+          const rawQ =
+            isPrimary &&
+            payload.pendenciaQuantidadeOficial !== undefined &&
+            payload.pendenciaQuantidadeOficial !== '' &&
+            payload.pendenciaQuantidadeOficial !== null
+              ? payload.pendenciaQuantidadeOficial
+              : p.ultima_quantidade || p.quantidade_encontrada;
+          const n = Number(rawQ);
+          if (!Number.isInteger(n) || n < 0 || n > 99999) {
+            throw new Error('Quantidade oficial inválida ao aprovar pendência.');
+          }
+          itemRef.quantidade = n;
+        } else if (p.tipo === 'CONDICAO') {
+          itemRef.condicao = descr ? 'COM_ALTERACAO' : 'CONFORME';
+        }
+        itemRef.observacaoOficial = descr;
+        batch.update(
+          doc(db, 'alteracoes', p.id),
           sanitizeFirestoreData({
-            id: pmovId,
-            transferencia_id: transId || '',
-            alteracao_id: p.id,
-            item_id: p.item_id,
-            origem: unidadeOrigem,
-            destino: unidadeDestino,
-            criado_em: agora,
+            status: 'APROVADA',
+            unidade_atual: unidadeDestino,
+            descricao_aprovada: descr || 'NORMALIZADA / SEM OBSERVAÇÃO',
+            analisado_em: agora,
+            versao_aprovada: vDestNovaId,
+          })
+        );
+      } else if (decisao === 'RESOLVER') {
+        const obsFinal = p.item_id === alvo.id && obsDestValidada !== undefined ? obsDestValidada : '';
+        itemRef.observacaoOficial = obsFinal;
+        if (itemRef.condicao === 'COM_ALTERACAO' || p.tipo === 'CONDICAO') {
+          itemRef.condicao = obsFinal ? 'COM_ALTERACAO' : 'CONFORME';
+        }
+        batch.update(
+          doc(db, 'alteracoes', p.id),
+          sanitizeFirestoreData({
+            status: 'APROVADA',
+            unidade_atual: unidadeDestino,
+            descricao_aprovada: 'SOLUCIONADA DURANTE REALOCAÇÃO',
+            analisado_em: agora,
+            versao_aprovada: vDestNovaId,
           })
         );
       }
-    } else if (decisao === 'APROVAR') {
-      const isPrimary = p.item_id === alvo.id;
-      const descrBase = isPrimary && payload.pendenciaDescricaoOficial !== undefined
-        ? payload.pendenciaDescricaoOficial
-        : p.ultima_observacao || p.descricao_original;
-      const descr = validarTextoAdmin(descrBase, 800, p.tipo === 'CONDICAO', 'observação oficial da alteração');
-      if (p.tipo === 'QUANTIDADE') {
-        const rawQ =
-          isPrimary && payload.pendenciaQuantidadeOficial !== undefined && payload.pendenciaQuantidadeOficial !== '' && payload.pendenciaQuantidadeOficial !== null
-            ? payload.pendenciaQuantidadeOficial
-            : p.ultima_quantidade || p.quantidade_encontrada;
-        const n = Number(rawQ);
-        if (!Number.isInteger(n) || n < 0 || n > 99999) {
-          throw new Error('Quantidade oficial inválida ao aprovar pendência.');
+    } else {
+      // Divisão parcial com pendência vinculada ao item de origem
+      if (decisao === 'MANTER' || decisao === 'MANTER_AMBOS') {
+        const updateOrigAlt: Record<string, unknown> = {};
+        if (payload.pendenciaOrigemDescricao !== undefined && payload.pendenciaOrigemDescricao.trim()) {
+          const txt = validarTextoAdmin(payload.pendenciaOrigemDescricao, 800, true, 'descrição da pendência na origem');
+          if (p.ultimo_resultado === 'MUDOU') updateOrigAlt.ultima_observacao = txt;
+          else updateOrigAlt.descricao_original = txt;
         }
-        itemRef.quantidade = n;
-      } else if (p.tipo === 'CONDICAO') {
-        itemRef.condicao = 'COM_ALTERACAO';
+        if (
+          payload.pendenciaOrigemQuantidade !== undefined &&
+          payload.pendenciaOrigemQuantidade !== null &&
+          String(payload.pendenciaOrigemQuantidade).trim() !== ''
+        ) {
+          const qStr = String(payload.pendenciaOrigemQuantidade).trim().slice(0, 20);
+          if (p.ultimo_resultado === 'MUDOU') updateOrigAlt.ultima_quantidade = qStr;
+          else updateOrigAlt.quantidade_encontrada = qStr;
+        }
+        if (Object.keys(updateOrigAlt).length > 0) {
+          batch.update(doc(db, 'alteracoes', p.id), sanitizeFirestoreData(updateOrigAlt));
+        }
+
+        if (decisao === 'MANTER_AMBOS') {
+          const altDestId = gerarUid('ALT');
+          const descDest = validarTextoAdmin(
+            payload.pendenciaDestinoDescricao?.trim() ||
+              payload.pendenciaOrigemDescricao?.trim() ||
+              p.ultima_observacao ||
+              p.descricao_original,
+            800,
+            true,
+            'descrição da pendência no destino'
+          );
+          const qtdDestStr = String(
+            payload.pendenciaDestinoQuantidade !== undefined &&
+              payload.pendenciaDestinoQuantidade !== null &&
+              String(payload.pendenciaDestinoQuantidade).trim() !== ''
+              ? payload.pendenciaDestinoQuantidade
+              : itemDestinoPrincipal.quantidade ?? p.ultima_quantidade ?? p.quantidade_encontrada ?? ''
+          )
+            .trim()
+            .slice(0, 20);
+
+          const novaAltDest: AlteracaoMaterialRecord = sanitizeFirestoreData({
+            id: altDestId,
+            recebimento_id: `ADMIN_SPLIT_${altDestId}`,
+            unidade: unidadeDestino,
+            unidade_atual: unidadeDestino,
+            item_id: itemDestinoPrincipal.id,
+            tipo: p.tipo,
+            quantidade_encontrada: qtdDestStr,
+            descricao_original: descDest,
+            origem_ala: p.origem_ala || 'Administração (Divisão de Carga)',
+            criado_em: agora,
+            status: 'PENDENTE',
+            verificacoes_count: 0,
+          });
+          batch.set(doc(db, 'alteracoes', altDestId), novaAltDest);
+
+          if (!mesmaUnidade) {
+            const pmovId = gerarUid('PMOV');
+            batch.set(
+              doc(db, 'pend_movimentacoes', pmovId),
+              sanitizeFirestoreData({
+                id: pmovId,
+                transferencia_id: transId || '',
+                alteracao_id: altDestId,
+                item_id: itemDestinoPrincipal.id,
+                origem: unidadeOrigem,
+                destino: unidadeDestino,
+                criado_em: agora,
+              })
+            );
+          }
+          pendenciasTransIds.push(altDestId);
+        }
+      } else if (decisao === 'APROVAR') {
+        const obsOrig =
+          obsOrigValidada !== undefined
+            ? obsOrigValidada
+            : payload.pendenciaOrigemDescricao !== undefined
+              ? validarTextoAdmin(payload.pendenciaOrigemDescricao, 800, false, 'observação oficial na origem')
+              : alvo.observacaoOficial || '';
+        const obsDest =
+          obsDestValidada !== undefined
+            ? obsDestValidada
+            : payload.pendenciaDestinoDescricao !== undefined
+              ? validarTextoAdmin(payload.pendenciaDestinoDescricao, 800, false, 'observação oficial no destino')
+              : payload.pendenciaDescricaoOficial !== undefined
+                ? validarTextoAdmin(payload.pendenciaDescricaoOficial, 800, false, 'observação oficial no destino')
+                : '';
+
+        if (p.tipo === 'QUANTIDADE') {
+          if (
+            payload.pendenciaOrigemQuantidade !== undefined &&
+            payload.pendenciaOrigemQuantidade !== null &&
+            String(payload.pendenciaOrigemQuantidade).trim() !== ''
+          ) {
+            const nOrig = Number(payload.pendenciaOrigemQuantidade);
+            if (!Number.isInteger(nOrig) || nOrig < 0 || nOrig > 99999) {
+              throw new Error('Quantidade oficial de origem inválida ao aprovar pendência.');
+            }
+            alvo.quantidade = nOrig;
+          }
+          if (
+            payload.pendenciaDestinoQuantidade !== undefined &&
+            payload.pendenciaDestinoQuantidade !== null &&
+            String(payload.pendenciaDestinoQuantidade).trim() !== ''
+          ) {
+            const nDest = Number(payload.pendenciaDestinoQuantidade);
+            if (!Number.isInteger(nDest) || nDest < 0 || nDest > 99999) {
+              throw new Error('Quantidade oficial de destino inválida ao aprovar pendência.');
+            }
+            itemDestinoPrincipal.quantidade = nDest;
+          }
+        } else if (p.tipo === 'CONDICAO') {
+          alvo.condicao = obsOrig ? 'COM_ALTERACAO' : 'CONFORME';
+          itemDestinoPrincipal.condicao = obsDest ? 'COM_ALTERACAO' : 'CONFORME';
+        }
+        alvo.observacaoOficial = obsOrig;
+        itemDestinoPrincipal.observacaoOficial = obsDest;
+
+        batch.update(
+          doc(db, 'alteracoes', p.id),
+          sanitizeFirestoreData({
+            status: 'APROVADA',
+            unidade_atual: unidadeOrigem,
+            descricao_aprovada: obsOrig || obsDest || 'DIVISÃO PARCIAL APROVADA',
+            analisado_em: agora,
+            versao_aprovada: vOrigNovaId,
+          })
+        );
+      } else if (decisao === 'RESOLVER') {
+        const obsOrig = obsOrigValidada !== undefined ? obsOrigValidada : '';
+        const obsDest = obsDestValidada !== undefined ? obsDestValidada : '';
+        alvo.observacaoOficial = obsOrig;
+        itemDestinoPrincipal.observacaoOficial = obsDest;
+        if (alvo.condicao === 'COM_ALTERACAO' || p.tipo === 'CONDICAO') {
+          alvo.condicao = obsOrig ? 'COM_ALTERACAO' : 'CONFORME';
+        }
+        if (itemDestinoPrincipal.condicao === 'COM_ALTERACAO' || p.tipo === 'CONDICAO') {
+          itemDestinoPrincipal.condicao = obsDest ? 'COM_ALTERACAO' : 'CONFORME';
+        }
+        batch.update(
+          doc(db, 'alteracoes', p.id),
+          sanitizeFirestoreData({
+            status: 'APROVADA',
+            unidade_atual: unidadeOrigem,
+            descricao_aprovada: 'SOLUCIONADA DURANTE REALOCAÇÃO PARCIAL',
+            analisado_em: agora,
+            versao_aprovada: vOrigNovaId,
+          })
+        );
       }
-      itemRef.observacaoOficial = descr;
-      batch.update(
-        doc(db, 'alteracoes', p.id),
-        sanitizeFirestoreData({
-          status: 'APROVADA',
-          unidade_atual: unidadeDestino,
-          descricao_aprovada: descr || 'NORMALIZADA / SEM OBSERVAÇÃO',
-          analisado_em: agora,
-          versao_aprovada: vDestNovaId,
-        })
-      );
-    } else if (decisao === 'RESOLVER') {
-      itemRef.observacaoOficial = '';
-      if (itemRef.condicao === 'COM_ALTERACAO' || p.tipo === 'CONDICAO') {
-        itemRef.condicao = 'CONFORME';
-      }
-      batch.update(
-        doc(db, 'alteracoes', p.id),
-        sanitizeFirestoreData({
-          status: 'APROVADA',
-          unidade_atual: unidadeDestino,
-          descricao_aprovada: 'SOLUCIONADA DURANTE REALOCAÇÃO',
-          analisado_em: agora,
-          versao_aprovada: vDestNovaId,
-        })
-      );
     }
   }
 
@@ -2937,8 +3558,8 @@ export async function realocarMaterialUnificadoAdmin(payload: {
       })
     );
   } else {
-    const naOrigem = origItens.filter((x) => !movidosSet.has(x.id));
-    const noDestino = destItens.concat(movidos);
+    const naOrigem = isParcial ? origItens : origItens.filter((x) => !movidosSet.has(x.id));
+    const noDestino = destItens.concat(movidosDestinoLista);
     validarVinculosMateriais(naOrigem);
     validarVinculosMateriais(noDestino);
 
@@ -2981,9 +3602,13 @@ export async function realocarMaterialUnificadoAdmin(payload: {
       destino_depois: vDestNovaId,
       status: 'CONCLUIDA',
       itens: {
-        ids: [...movidosSet],
-        pendencias: decisao === 'MANTER' ? pendsMovidas.map((x) => x.id) : [],
-        gruposDestino: movidos.map((it) => ({ id: it.id, grupoDestino })),
+        ids: isParcial ? [alvo.id] : [...movidosSet],
+        pendencias: pendenciasTransIds,
+        gruposDestino: movidosDestinoLista.map((it) => ({
+          id: it.id,
+          grupoDestino,
+          quantidadeMover: isParcial ? qtdMoverNum : it.quantidade ?? null,
+        })),
       },
       criado_em: agora,
       concluido_em: agora,
@@ -3017,7 +3642,10 @@ export async function realocarMaterialUnificadoAdmin(payload: {
         destino: unidadeDestino,
         grupoDestino,
         conjuntoDestinoId: conjuntoDestinoId || '',
-        movidos: movidos.length,
+        movidos: movidosDestinoLista.length,
+        splitRealizado: isParcial,
+        quantidadeMovida: isParcial ? qtdMoverNum : alvo.quantidade ?? null,
+        novoItemId: isParcial ? itemDestinoPrincipal.id : '',
         pendencias: pendsMovidas.length,
         decisaoPendencia: pendsMovidas.length ? decisao : 'SEM_PENDENCIA',
         motivo: motivo || '',
@@ -3034,9 +3662,11 @@ export async function realocarMaterialUnificadoAdmin(payload: {
     unidadeDestino,
     versaoOrigemNumero,
     versaoDestinoNumero,
-    movidosCount: movidos.length,
+    movidosCount: movidosDestinoLista.length,
     pendenciasTratadas: pendsMovidas.length,
     transferenciaId: transId,
+    splitRealizado: isParcial,
+    novoItemId: isParcial ? itemDestinoPrincipal.id : undefined,
   };
 }
 

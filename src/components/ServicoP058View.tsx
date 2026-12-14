@@ -5,10 +5,16 @@ import {
   Loader2,
   Power,
   RefreshCw,
+  Search,
   Undo2,
 } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
-import { fmtDataHora, gerarChaveEnvio, traduzirErroAmigavel } from '../lib/formatters';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  fmtDataHora,
+  gerarChaveEnvio,
+  normalizarBusca,
+  traduzirErroAmigavel,
+} from '../lib/formatters';
 import {
   alterarSituacaoOperacionalServico,
   carregarItensOrigemOperacoes,
@@ -42,6 +48,7 @@ export function ServicoP058View({ onSuccessRefreshOptions }: ServicoP058ViewProp
   const [loadingItens, setLoadingItens] = useState(false);
   const [selecionados, setSelecionados] = useState<Set<string>>(new Set());
   const [quantidadesMov, setQuantidadesMov] = useState<Record<string, number>>({});
+  const [buscaMov, setBuscaMov] = useState('');
   const [motivoMov, setMotivoMov] = useState('');
   const [militarId, setMilitarId] = useState('');
   const [alaId, setAlaId] = useState('');
@@ -80,9 +87,11 @@ export function ServicoP058View({ onSuccessRefreshOptions }: ServicoP058ViewProp
       setItensOrigem([]);
       setSelecionados(new Set());
       setQuantidadesMov({});
+      setBuscaMov('');
       return;
     }
     setLoadingItens(true);
+    setBuscaMov('');
     carregarItensOrigemOperacoes(origem)
       .then((res) => {
         setItensOrigem(res);
@@ -92,6 +101,16 @@ export function ServicoP058View({ onSuccessRefreshOptions }: ServicoP058ViewProp
       .catch((err) => setError(traduzirErroAmigavel(err)))
       .finally(() => setLoadingItens(false));
   }, [origem]);
+
+  const itensOrigemFiltrados = useMemo(() => {
+    const q = normalizarBusca(buscaMov);
+    if (!q) return itensOrigem;
+    return itensOrigem.filter((it) => {
+      const origNome = unidades.find((u) => u.id === it.unidadeMapa)?.nome || it.unidadeMapa;
+      const alvo = normalizarBusca(`${it.nome} ${it.grupo} ${origNome} ${it.id}`);
+      return alvo.includes(q);
+    });
+  }, [itensOrigem, buscaMov, unidades]);
 
   const toggleItem = (item: (typeof itensOrigem)[number]) => {
     const next = new Set(selecionados);
@@ -349,51 +368,75 @@ export function ServicoP058View({ onSuccessRefreshOptions }: ServicoP058ViewProp
           {loadingItens ? (
             <p className="text-sm text-[#556b65] py-3">Carregando materiais na origem...</p>
           ) : origem ? (
-            <div className="max-h-64 overflow-y-auto border border-[#d4deda] rounded-lg divide-y divide-[#d4deda]">
-              {itensOrigem.map((it) => {
-                const origNome = unidades.find((u) => u.id === it.unidadeMapa)?.nome || it.unidadeMapa;
-                const selecionado = selecionados.has(it.id);
-                const qtdTotal = typeof it.quantidade === 'number' ? it.quantidade : null;
-                return (
-                  <div
-                    key={it.id}
-                    className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 py-2.5 hover:bg-[#f4f7f5]"
-                  >
-                    <label className="flex items-center gap-3 text-sm cursor-pointer flex-1">
-                      <input
-                        type="checkbox"
-                        checked={selecionado}
-                        onChange={() => toggleItem(it)}
-                        className="w-4 h-4 accent-[#27564d]"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="font-medium text-[#14221f] truncate">
-                          {it.nome} {it.ehConjunto ? '(CONJUNTO)' : ''} {qtdTotal !== null ? `(Total: ${qtdTotal})` : ''}
-                        </p>
-                        <p className="text-xs text-[#556b65]">
-                          {it.grupo} • Mapa de origem: {origNome}
-                        </p>
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-[#556b65] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={buscaMov}
+                    onChange={(e) => setBuscaMov(e.target.value)}
+                    placeholder="Pesquisar material por nome, compartimento ou unidade..."
+                    className="w-full min-h-[40px] rounded-lg border border-[#d4deda] bg-white pl-9 pr-3 text-sm"
+                  />
+                </div>
+                <span className="text-xs text-[#556b65] font-mono-num shrink-0">
+                  {itensOrigemFiltrados.length}/{itensOrigem.length}
+                </span>
+              </div>
+
+              <div className="max-h-64 overflow-y-auto border border-[#d4deda] rounded-lg divide-y divide-[#d4deda]">
+                {itensOrigemFiltrados.length === 0 ? (
+                  <p className="text-sm text-[#556b65] p-4 text-center">
+                    Nenhum material encontrado para &ldquo;{buscaMov}&rdquo;.
+                  </p>
+                ) : (
+                  itensOrigemFiltrados.map((it) => {
+                    const origNome = unidades.find((u) => u.id === it.unidadeMapa)?.nome || it.unidadeMapa;
+                    const selecionado = selecionados.has(it.id);
+                    const qtdTotal = typeof it.quantidade === 'number' ? it.quantidade : null;
+                    return (
+                      <div
+                        key={it.id}
+                        className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 py-2.5 hover:bg-[#f4f7f5]"
+                      >
+                        <label className="flex items-center gap-3 text-sm cursor-pointer flex-1">
+                          <input
+                            type="checkbox"
+                            checked={selecionado}
+                            onChange={() => toggleItem(it)}
+                            className="w-4 h-4 accent-[#27564d]"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="font-medium text-[#14221f] truncate">
+                              {it.nome} {it.ehConjunto ? '(CONJUNTO)' : ''} {qtdTotal !== null ? `(Total: ${qtdTotal})` : ''}
+                            </p>
+                            <p className="text-xs text-[#556b65]">
+                              {it.grupo} • Mapa de origem: {origNome}
+                            </p>
+                          </div>
+                        </label>
+                        {selecionado && qtdTotal !== null && qtdTotal > 1 && (
+                          <div className="flex items-center gap-1.5 pl-7 sm:pl-0">
+                            <span className="text-xs font-semibold text-[#556b65]">Qtd a mover:</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={qtdTotal}
+                              value={quantidadesMov[it.id] ?? qtdTotal}
+                              onChange={(e) => {
+                                const val = Math.max(1, Math.min(qtdTotal, Number(e.target.value) || 1));
+                                setQuantidadesMov((prev) => ({ ...prev, [it.id]: val }));
+                              }}
+                              className="w-20 min-h-[36px] rounded border border-[#d4deda] px-2 text-xs font-mono-num bg-white"
+                            />
+                          </div>
+                        )}
                       </div>
-                    </label>
-                    {selecionado && qtdTotal !== null && qtdTotal > 1 && (
-                      <div className="flex items-center gap-1.5 pl-7 sm:pl-0">
-                        <span className="text-xs font-semibold text-[#556b65]">Qtd a mover:</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={qtdTotal}
-                          value={quantidadesMov[it.id] ?? qtdTotal}
-                          onChange={(e) => {
-                            const val = Math.max(1, Math.min(qtdTotal, Number(e.target.value) || 1));
-                            setQuantidadesMov((prev) => ({ ...prev, [it.id]: val }));
-                          }}
-                          className="w-20 min-h-[36px] rounded border border-[#d4deda] px-2 text-xs font-mono-num bg-white"
-                        />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                    );
+                  })
+                )}
+              </div>
             </div>
           ) : null}
 

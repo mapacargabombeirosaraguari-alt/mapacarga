@@ -13,6 +13,8 @@ import {
   Power,
   QrCode,
   Save,
+  Scissors,
+  Search,
   Users,
   Wrench,
 } from 'lucide-react';
@@ -21,6 +23,7 @@ import {
   fmtDataHora,
   gerarChaveEnvio,
   itemAtivo,
+  normalizarBusca,
   tituloExibicao,
   traduzirErroAmigavel,
 } from '../../lib/formatters';
@@ -42,6 +45,8 @@ import {
   salvarManutencaoViaturaAdmin,
   salvarUnidadeAdmin,
   type CatalogoUnidadeData,
+  type DecisaoPendenciaRealocacao,
+  type TransferenciaDefinitivaItemInput,
   type ViaturaManutencaoResumo,
 } from '../../services/adminService';
 import type {
@@ -62,6 +67,18 @@ interface AdminEstruturaTabProps {
 }
 
 const MANUT_KEYS: ManutencaoItemKey[] = ['OLEO', 'ARREFECIMENTO', 'BATERIA'];
+
+interface TransferItemDraft {
+  grupoDestino: string;
+  quantidadeMover: number | null;
+  observacaoOrigem: string;
+  observacaoDestino: string;
+  decisaoPendencia: DecisaoPendenciaRealocacao;
+  pendOrigemDesc: string;
+  pendOrigemQty: string;
+  pendDestinoDesc: string;
+  pendDestinoQty: string;
+}
 
 export function AdminEstruturaTab({
   initialSection = 'unidades',
@@ -106,7 +123,8 @@ export function AdminEstruturaTab({
   const [destId, setDestId] = useState('');
   const [catOrig, setCatOrig] = useState<CatalogoUnidadeData | null>(null);
   const [catDest, setCatDest] = useState<CatalogoUnidadeData | null>(null);
-  const [selTrans, setSelTrans] = useState<Record<string, string>>({});
+  const [selTrans, setSelTrans] = useState<Record<string, TransferItemDraft>>({});
+  const [buscaTrans, setBuscaTrans] = useState('');
 
   useEffect(() => {
     setSec(initialSection);
@@ -194,11 +212,13 @@ export function AdminEstruturaTab({
     if (!origId) {
       setCatOrig(null);
       setSelTrans({});
+      setBuscaTrans('');
     } else {
       carregarCatalogoUnidadeAdmin(origId)
         .then((res) => {
           setCatOrig(res);
           setSelTrans({});
+          setBuscaTrans('');
         })
         .catch((err) => setError(traduzirErroAmigavel(err)));
     }
@@ -213,10 +233,13 @@ export function AdminEstruturaTab({
       .then((res) => {
         setCatDest(res);
         setSelTrans((prev) => {
-          const next: Record<string, string> = {};
+          const next: Record<string, TransferItemDraft> = {};
           const fallback = res.grupos[0] || '';
           Object.keys(prev).forEach((k) => {
-            next[k] = res.grupos.includes(prev[k]) ? prev[k] : fallback;
+            next[k] = {
+              ...prev[k],
+              grupoDestino: res.grupos.includes(prev[k].grupoDestino) ? prev[k].grupoDestino : fallback,
+            };
           });
           return next;
         });
@@ -365,6 +388,31 @@ export function AdminEstruturaTab({
     }
   };
 
+  const buildTransferDraft = useCallback(
+    (
+      item: CatalogoUnidadeData['itens'][number],
+      grupoFallback: string,
+      qtdOverride?: number | null
+    ): TransferItemDraft => {
+      const pend = catOrig?.pendentesMap?.[item.id];
+      const descPend = pend ? pend.descricaoRecente || pend.descricao : '';
+      const qtyPend = pend ? pend.quantidadeRecente || pend.quantidade || '' : '';
+      const qtdItem = typeof item.quantidade === 'number' ? item.quantidade : null;
+      return {
+        grupoDestino: grupoFallback,
+        quantidadeMover: qtdOverride !== undefined ? qtdOverride : qtdItem,
+        observacaoOrigem: item.observacaoOficial || '',
+        observacaoDestino: item.observacaoOficial || '',
+        decisaoPendencia: 'MANTER',
+        pendOrigemDesc: descPend,
+        pendOrigemQty: qtyPend,
+        pendDestinoDesc: descPend,
+        pendDestinoQty: qtyPend,
+      };
+    },
+    [catOrig]
+  );
+
   const toggleItemTrans = (itemId: string) => {
     if (!catOrig) return;
     const grupoFallback = catDest?.grupos[0] || '';
@@ -376,28 +424,82 @@ export function AdminEstruturaTab({
       // Se for conjunto, remove componentes juntos para facilitar
       catOrig.itens.filter((x) => x.conjuntoId === itemId).forEach((c) => delete next[c.id]);
     } else {
-      next[itemId] = grupoFallback;
       const item = catOrig.itens.find((x) => x.id === itemId);
-      if (item?.ehConjunto) {
-        catOrig.itens.filter((x) => x.conjuntoId === itemId).forEach((c) => {
-          next[c.id] = grupoFallback;
-        });
-      }
-      if (item?.conjuntoId && next[item.conjuntoId] === undefined) {
-        next[item.conjuntoId] = grupoFallback;
+      if (!item) return;
+      if (item.ehConjunto) {
+        next[itemId] = buildTransferDraft(item, grupoFallback);
         catOrig.itens
-          .filter((x) => x.conjuntoId === item.conjuntoId)
+          .filter((x) => x.conjuntoId === itemId)
           .forEach((c) => {
-            next[c.id] = grupoFallback;
+            next[c.id] = buildTransferDraft(c, grupoFallback);
           });
+      } else if (item.conjuntoId && next[item.conjuntoId] === undefined) {
+        if (typeof item.quantidade === 'number' && item.quantidade > 1) {
+          // Item em conjunto com quantidade > 1: inicia como divisão parcial para extrair do conjunto sem exigir mover o conjunto todo
+          next[itemId] = buildTransferDraft(item, grupoFallback, 1);
+        } else {
+          const pai = catOrig.itens.find((x) => x.id === item.conjuntoId);
+          if (pai) next[pai.id] = buildTransferDraft(pai, grupoFallback);
+          catOrig.itens
+            .filter((x) => x.conjuntoId === item.conjuntoId)
+            .forEach((c) => {
+              next[c.id] = buildTransferDraft(c, grupoFallback);
+            });
+        }
+      } else {
+        next[itemId] = buildTransferDraft(item, grupoFallback);
       }
     }
     setSelTrans(next);
   };
 
+  const updateDraftTrans = (itemId: string, patch: Partial<TransferItemDraft>) => {
+    setSelTrans((prev) => {
+      const cur = prev[itemId];
+      if (!cur) return prev;
+      return { ...prev, [itemId]: { ...cur, ...patch } };
+    });
+  };
+
+  const selecionarConjuntoCompletoTrans = (conjuntoId: string) => {
+    if (!catOrig) return;
+    const grupoFallback = catDest?.grupos[0] || '';
+    const pai = catOrig.itens.find((x) => x.id === conjuntoId);
+    if (!pai) return;
+    setSelTrans((prev) => {
+      const next = { ...prev };
+      next[pai.id] = buildTransferDraft(pai, prev[pai.id]?.grupoDestino || grupoFallback);
+      catOrig.itens
+        .filter((x) => x.conjuntoId === pai.id)
+        .forEach((c) => {
+          next[c.id] = buildTransferDraft(c, next[pai.id].grupoDestino);
+        });
+      return next;
+    });
+  };
+
   const executarTransferencia = async () => {
-    if (!origId || !destId) return;
-    const entries = Object.entries(selTrans).map(([id, grupoDestino]) => ({ id, grupoDestino }));
+    if (!origId || !destId || !catOrig) return;
+    const entries: TransferenciaDefinitivaItemInput[] = Object.entries(selTrans).map(
+      ([id, draft]) => {
+        const origIt = catOrig.itens.find((x) => x.id === id);
+        const qtdTotal = origIt && typeof origIt.quantidade === 'number' ? origIt.quantidade : null;
+        const isParcial =
+          Boolean(origIt && !origIt.ehConjunto && qtdTotal !== null && qtdTotal > 1 && draft.quantidadeMover !== null && draft.quantidadeMover < qtdTotal);
+        return {
+          id,
+          grupoDestino: draft.grupoDestino,
+          quantidadeMover: draft.quantidadeMover,
+          observacaoOrigem: isParcial ? draft.observacaoOrigem : undefined,
+          observacaoDestino: draft.observacaoDestino,
+          decisaoPendencia: draft.decisaoPendencia,
+          pendenciaOrigemDescricao: draft.pendOrigemDesc,
+          pendenciaOrigemQuantidade: draft.pendOrigemQty,
+          pendenciaDestinoDescricao: draft.pendDestinoDesc,
+          pendenciaDestinoQuantidade: draft.pendDestinoQty,
+        };
+      }
+    );
     if (!entries.length) {
       setError('Selecione ao menos um material para transferir.');
       return;
@@ -416,8 +518,9 @@ export function AdminEstruturaTab({
         itensSelecionados: entries,
         chave: gerarChaveEnvio(),
       });
+      const extraSplit = res.itensDivididos > 0 ? ` (${res.itensDivididos} com divisão parcial)` : '';
       setFeedback(
-        `Transferência definitiva concluída: ${res.quantidade} materiais e ${res.pendencias} pendência(s) movidas.`
+        `Transferência definitiva concluída: ${res.quantidade} material(is) movimentado(s)${extraSplit} e ${res.pendencias} pendência(s) tratada(s).`
       );
       const [co, cd] = await Promise.all([
         carregarCatalogoUnidadeAdmin(origId),
@@ -437,6 +540,22 @@ export function AdminEstruturaTab({
     () => unidades.filter((u) => u.materiais && !u.oculto),
     [unidades]
   );
+
+  const itensOrigemAtivos = useMemo(
+    () => (catOrig ? catOrig.itens.filter((it) => itemAtivo(it) && !it.oculto) : []),
+    [catOrig]
+  );
+
+  const itensOrigemFiltrados = useMemo(() => {
+    const q = normalizarBusca(buscaTrans);
+    if (!q) return itensOrigemAtivos;
+    return itensOrigemAtivos.filter((it) => {
+      const alvo = normalizarBusca(
+        `${tituloExibicao(it)} ${it.grupo || ''} ${it.marca || ''} ${it.modelo || ''} ${it.patrimonio || ''} ${it.observacaoOficial || ''} ${it.id}`
+      );
+      return alvo.includes(q);
+    });
+  }, [itensOrigemAtivos, buscaTrans]);
 
   return (
     <div className="space-y-4">
@@ -1057,44 +1176,374 @@ export function AdminEstruturaTab({
 
           {catOrig && catDest && (
             <div className="space-y-3">
-              <div className="max-h-96 overflow-y-auto border border-[#d4deda] rounded-lg divide-y divide-[#d4deda]">
-                {catOrig.itens
-                  .filter((it) => itemAtivo(it) && !it.oculto)
-                  .map((it) => {
-                    const selected = selTrans[it.id] !== undefined;
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-[#556b65] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={buscaTrans}
+                    onChange={(e) => setBuscaTrans(e.target.value)}
+                    placeholder="Pesquisar material na origem por nome, compartimento, marca, patrimônio ou ID..."
+                    className="w-full min-h-[42px] rounded-lg border border-[#d4deda] bg-white pl-9 pr-3 text-sm text-[#14221f]"
+                  />
+                </div>
+                <span className="text-xs text-[#556b65] font-mono-num shrink-0">
+                  {itensOrigemFiltrados.length} de {itensOrigemAtivos.length} material(is)
+                </span>
+              </div>
+
+              <div className="max-h-[540px] overflow-y-auto border border-[#d4deda] rounded-lg divide-y divide-[#d4deda]">
+                {itensOrigemFiltrados.length === 0 ? (
+                  <div className="p-6 text-center text-sm text-[#556b65]">
+                    Nenhum material encontrado para &ldquo;{buscaTrans}&rdquo;.
+                  </div>
+                ) : (
+                  itensOrigemFiltrados.map((it) => {
+                    const draft = selTrans[it.id];
+                    const selected = Boolean(draft);
+                    const pend = catOrig.pendentesMap?.[it.id];
+                    const qtdTotal = typeof it.quantidade === 'number' ? it.quantidade : null;
+                    const podeDividir = !it.ehConjunto && qtdTotal !== null && qtdTotal > 1;
+                    const qtdMover =
+                      podeDividir && draft && draft.quantidadeMover !== null
+                        ? Math.max(1, Math.min(qtdTotal!, draft.quantidadeMover))
+                        : qtdTotal;
+                    const isParcial = Boolean(podeDividir && selected && qtdMover !== null && qtdMover < qtdTotal!);
+                    const qtdFica = isParcial && qtdTotal !== null && qtdMover !== null ? qtdTotal - qtdMover : 0;
+
                     return (
-                      <div
-                        key={it.id}
-                        className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm"
-                      >
-                        <label className="flex items-center gap-2.5 cursor-pointer min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={selected}
-                            onChange={() => toggleItemTrans(it.id)}
-                          />
-                          <span className="truncate">
-                            {tituloExibicao(it)}{' '}
-                            <span className="text-xs text-[#556b65]">({it.grupo})</span>
-                            {it.ehConjunto ? ' [CONJUNTO]' : ''}
-                          </span>
-                        </label>
-                        {selected && (
-                          <select
-                            value={selTrans[it.id] || ''}
-                            onChange={(e) => setSelTrans({ ...selTrans, [it.id]: e.target.value })}
-                            className="min-h-[36px] rounded-lg border border-[#d4deda] px-2.5 text-xs bg-[#f4f7f5]"
-                          >
-                            {catDest.grupos.map((g) => (
-                              <option key={g} value={g}>
-                                Destino: {g}
-                              </option>
-                            ))}
-                          </select>
+                      <div key={it.id} className={selected ? 'bg-[#f4f7f5]/60' : 'bg-white'}>
+                        <div className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm">
+                          <label className="flex items-start sm:items-center gap-2.5 cursor-pointer min-w-0 flex-1">
+                            <input
+                              type="checkbox"
+                              checked={selected}
+                              onChange={() => toggleItemTrans(it.id)}
+                              className="w-4 h-4 mt-0.5 sm:mt-0 accent-[#27564d]"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="font-medium text-[#14221f] truncate">
+                                {tituloExibicao(it)}{' '}
+                                {qtdTotal !== null && (
+                                  <span className="font-mono-num text-xs text-[#27564d] font-bold">
+                                    (Qtd: {qtdTotal})
+                                  </span>
+                                )}
+                                {it.ehConjunto ? ' [CONJUNTO]' : ''}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#556b65]">
+                                <span>{it.grupo}</span>
+                                {it.conjuntoId && (
+                                  <span className="text-[#1b3d37]">
+                                    • Vinculado a conjunto ({it.conjuntoId})
+                                  </span>
+                                )}
+                                {pend && (
+                                  <span className="font-semibold text-[#9e5a08]">
+                                    • Possui pendência aberta
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </label>
+
+                          {selected && draft && (
+                            <div className="flex flex-wrap items-center gap-2 pl-6 sm:pl-0">
+                              <select
+                                value={draft.grupoDestino}
+                                onChange={(e) =>
+                                  updateDraftTrans(it.id, { grupoDestino: e.target.value })
+                                }
+                                className="min-h-[36px] rounded-lg border border-[#d4deda] px-2.5 text-xs bg-white"
+                              >
+                                {catDest.grupos.map((g) => (
+                                  <option key={g} value={g}>
+                                    Destino: {g}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+
+                        {selected && draft && (
+                          <div className="px-3 pb-3 pt-2 ml-6 mr-2 mb-2 rounded-lg border border-[#d4deda] bg-white space-y-3">
+                            {it.conjuntoId && selTrans[it.conjuntoId] === undefined && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 text-xs text-[#9e5a08]">
+                                <span>
+                                  {isParcial
+                                    ? `Divisão parcial: ${qtdMover} un. serão desvinculadas do conjunto na origem e enviadas ao destino.`
+                                    : 'Componente de conjunto exige transferência parcial ou mover o conjunto completo.'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => selecionarConjuntoCompletoTrans(it.conjuntoId!)}
+                                  className="font-bold underline text-[#1b3d37]"
+                                >
+                                  Incluir conjunto completo
+                                </button>
+                              </div>
+                            )}
+
+                            {podeDividir && qtdTotal !== null && (
+                              <div className="flex flex-wrap items-center gap-3 text-xs">
+                                <label className="font-semibold text-[#14221f] inline-flex items-center gap-1.5">
+                                  <Scissors className="w-3.5 h-3.5 text-[#27564d]" />
+                                  Quantidade a transferir (de 1 a {qtdTotal}):
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={qtdTotal}
+                                  value={qtdMover ?? qtdTotal}
+                                  onChange={(e) => {
+                                    const n = Number(e.target.value);
+                                    if (!Number.isFinite(n)) return;
+                                    updateDraftTrans(it.id, {
+                                      quantidadeMover: Math.max(1, Math.min(qtdTotal, Math.floor(n))),
+                                    });
+                                  }}
+                                  className="w-20 min-h-[34px] rounded border border-[#d4deda] px-2 text-xs font-mono-num font-bold bg-[#f9fbfa]"
+                                />
+                                {isParcial ? (
+                                  <>
+                                    <span className="font-semibold text-[#27564d]">
+                                      Movendo {qtdMover} · Ficam {qtdFica} na origem
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateDraftTrans(it.id, { quantidadeMover: qtdTotal })
+                                      }
+                                      className="text-[11px] font-semibold text-[#27564d] hover:underline"
+                                    >
+                                      Transferir tudo ({qtdTotal})
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateDraftTrans(it.id, {
+                                        quantidadeMover: Math.max(1, Math.floor(qtdTotal / 2)),
+                                      })
+                                    }
+                                    className="text-[11px] font-semibold text-[#27564d] hover:underline"
+                                  >
+                                    Dividir parcial
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            <div className={`grid grid-cols-1 ${isParcial ? 'sm:grid-cols-2' : ''} gap-2.5`}>
+                              {isParcial && (
+                                <div>
+                                  <label className="block text-[11px] font-semibold text-[#14221f] mb-1">
+                                    Observação oficial que FICA na origem ({qtdFica} un.)
+                                  </label>
+                                  <textarea
+                                    rows={2}
+                                    maxLength={800}
+                                    value={draft.observacaoOrigem}
+                                    onChange={(e) =>
+                                      updateDraftTrans(it.id, { observacaoOrigem: e.target.value })
+                                    }
+                                    placeholder="Observação das unidades que ficam..."
+                                    className="w-full rounded-lg border border-[#d4deda] bg-[#f9fbfa] p-2 text-xs"
+                                  />
+                                </div>
+                              )}
+                              <div>
+                                <label className="block text-[11px] font-semibold text-[#14221f] mb-1">
+                                  {isParcial
+                                    ? `Observação oficial no DESTINO (${qtdMover} un.)`
+                                    : 'Observação oficial no destino'}
+                                </label>
+                                <textarea
+                                  rows={2}
+                                  maxLength={800}
+                                  value={draft.observacaoDestino}
+                                  onChange={(e) =>
+                                    updateDraftTrans(it.id, { observacaoDestino: e.target.value })
+                                  }
+                                  placeholder="Observação das unidades movimentadas..."
+                                  className="w-full rounded-lg border border-[#d4deda] bg-[#f9fbfa] p-2 text-xs"
+                                />
+                              </div>
+                            </div>
+
+                            {pend && (
+                              <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-2.5 space-y-2 text-xs">
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                  <span className="font-bold text-[#9e5a08]">
+                                    Pendência aberta ({pend.tipo}):
+                                  </span>
+                                  <select
+                                    value={draft.decisaoPendencia}
+                                    onChange={(e) => {
+                                      const nova = e.target.value as DecisaoPendenciaRealocacao;
+                                      const patch: Partial<TransferItemDraft> = { decisaoPendencia: nova };
+                                      const txtPend = pend.descricaoRecente || pend.descricao;
+                                      if (nova === 'APROVAR') {
+                                        if (!draft.observacaoDestino.trim() || draft.observacaoDestino === (it.observacaoOficial || '')) {
+                                          patch.observacaoDestino = txtPend;
+                                        }
+                                        if (isParcial && (!draft.observacaoOrigem.trim() || draft.observacaoOrigem === (it.observacaoOficial || ''))) {
+                                          patch.observacaoOrigem = txtPend;
+                                        }
+                                      } else if (nova === 'RESOLVER') {
+                                        patch.observacaoDestino = '';
+                                        if (isParcial) patch.observacaoOrigem = '';
+                                      }
+                                      updateDraftTrans(it.id, patch);
+                                    }}
+                                    className="min-h-[34px] rounded border border-amber-300 bg-white px-2 text-xs font-semibold text-[#14221f]"
+                                  >
+                                    <option value="MANTER">
+                                      {isParcial
+                                        ? 'Manter pendente apenas na origem'
+                                        : 'Manter pendente no destino'}
+                                    </option>
+                                    {isParcial && (
+                                      <option value="MANTER_AMBOS">
+                                        Manter na origem e replicar no destino
+                                      </option>
+                                    )}
+                                    <option value="APROVAR">
+                                      Aprovar aplicando observações acima
+                                    </option>
+                                    <option value="RESOLVER">
+                                      Marcar pendência como solucionada
+                                    </option>
+                                  </select>
+                                </div>
+
+                                {(draft.decisaoPendencia === 'MANTER' ||
+                                  draft.decisaoPendencia === 'MANTER_AMBOS') && (
+                                  <div className={`grid grid-cols-1 ${isParcial && draft.decisaoPendencia === 'MANTER_AMBOS' ? 'sm:grid-cols-2' : ''} gap-2`}>
+                                    <div className="space-y-1.5">
+                                      <label className="block text-[11px] font-semibold text-[#14221f]">
+                                        {isParcial
+                                          ? 'Descrição da pendência na ORIGEM'
+                                          : 'Descrição da pendência'}
+                                      </label>
+                                      <input
+                                        type="text"
+                                        maxLength={800}
+                                        value={
+                                          isParcial ? draft.pendOrigemDesc : draft.pendDestinoDesc
+                                        }
+                                        onChange={(e) =>
+                                          updateDraftTrans(
+                                            it.id,
+                                            isParcial
+                                              ? { pendOrigemDesc: e.target.value }
+                                              : {
+                                                  pendOrigemDesc: e.target.value,
+                                                  pendDestinoDesc: e.target.value,
+                                                }
+                                          )
+                                        }
+                                        className="w-full min-h-[34px] rounded border border-[#d4deda] bg-white px-2 text-xs"
+                                      />
+                                      {pend.tipo === 'QUANTIDADE' && (
+                                        <input
+                                          type="text"
+                                          maxLength={20}
+                                          placeholder="Qtd relatada"
+                                          value={isParcial ? draft.pendOrigemQty : draft.pendDestinoQty}
+                                          onChange={(e) =>
+                                            updateDraftTrans(
+                                              it.id,
+                                              isParcial
+                                                ? { pendOrigemQty: e.target.value }
+                                                : { pendOrigemQty: e.target.value, pendDestinoQty: e.target.value }
+                                            )
+                                          }
+                                          className="w-32 min-h-[32px] rounded border border-[#d4deda] bg-white px-2 text-xs font-mono-num"
+                                        />
+                                      )}
+                                    </div>
+                                    {isParcial && draft.decisaoPendencia === 'MANTER_AMBOS' && (
+                                      <div className="space-y-1.5">
+                                        <label className="block text-[11px] font-semibold text-[#14221f]">
+                                          Descrição da pendência no DESTINO
+                                        </label>
+                                        <input
+                                          type="text"
+                                          maxLength={800}
+                                          value={draft.pendDestinoDesc}
+                                          onChange={(e) =>
+                                            updateDraftTrans(it.id, {
+                                              pendDestinoDesc: e.target.value,
+                                            })
+                                          }
+                                          className="w-full min-h-[34px] rounded border border-[#d4deda] bg-white px-2 text-xs"
+                                        />
+                                        {pend.tipo === 'QUANTIDADE' && (
+                                          <input
+                                            type="text"
+                                            maxLength={20}
+                                            placeholder="Qtd relatada (destino)"
+                                            value={draft.pendDestinoQty}
+                                            onChange={(e) =>
+                                              updateDraftTrans(it.id, { pendDestinoQty: e.target.value })
+                                            }
+                                            className="w-32 min-h-[32px] rounded border border-[#d4deda] bg-white px-2 text-xs font-mono-num"
+                                          />
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {draft.decisaoPendencia === 'APROVAR' && pend.tipo === 'QUANTIDADE' && (
+                                  <div className={`grid grid-cols-1 ${isParcial ? 'sm:grid-cols-2' : ''} gap-2`}>
+                                    {isParcial && (
+                                      <div>
+                                        <label className="block text-[11px] font-semibold text-[#14221f] mb-1">
+                                          Ajustar Qtd Oficial Origem (opcional)
+                                        </label>
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          max={99999}
+                                          value={draft.pendOrigemQty}
+                                          placeholder={String(qtdFica)}
+                                          onChange={(e) =>
+                                            updateDraftTrans(it.id, { pendOrigemQty: e.target.value })
+                                          }
+                                          className="w-32 min-h-[34px] rounded border border-[#d4deda] bg-white px-2 text-xs font-mono-num"
+                                        />
+                                      </div>
+                                    )}
+                                    <div>
+                                      <label className="block text-[11px] font-semibold text-[#14221f] mb-1">
+                                        {isParcial ? 'Ajustar Qtd Oficial Destino (opcional)' : 'Nova Qtd Oficial no destino'}
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={99999}
+                                        value={draft.pendDestinoQty}
+                                        placeholder={isParcial ? String(qtdMover ?? '') : ''}
+                                        onChange={(e) =>
+                                          updateDraftTrans(it.id, { pendDestinoQty: e.target.value })
+                                        }
+                                        className="w-32 min-h-[34px] rounded border border-[#d4deda] bg-white px-2 text-xs font-mono-num"
+                                      />
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         )}
                       </div>
                     );
-                  })}
+                  })
+                )}
               </div>
 
               <div className="flex items-center justify-between gap-3">
