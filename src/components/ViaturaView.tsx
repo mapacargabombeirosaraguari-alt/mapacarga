@@ -30,6 +30,7 @@ import {
   type InicioViaturaData,
 } from '../services/publicService';
 import { Modal } from './Modal';
+import { ObservacaoTexto } from './ObservacaoTexto';
 
 interface ExcecaoVtrDraft {
   itemId: string;
@@ -612,9 +613,11 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
                       <div>
                         <p className="font-semibold text-sm text-[#14221f]">{it.nome}</p>
                         {it.observacaoOficial && (
-                          <p className="text-xs text-[#27564d] bg-[#f4f7f5] border border-[#d4deda] rounded px-2.5 py-1 mt-1 inline-flex items-center gap-1.5">
-                            <Info className="w-3.5 h-3.5 shrink-0" />
-                            Obs. oficial: {it.observacaoOficial}
+                          <p className="text-xs text-[#27564d] bg-[#f4f7f5] border border-[#d4deda] rounded px-2.5 py-1 mt-1 inline-flex items-start gap-1.5 whitespace-pre-line">
+                            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <span>
+                              Obs. oficial: <ObservacaoTexto texto={it.observacaoOficial} />
+                            </span>
                           </p>
                         )}
                       </div>
@@ -728,7 +731,9 @@ export function ViaturaView({ initialUnidade = '' }: { initialUnidade?: string }
             {geraisVtr?.oficiais.map((g) => (
               <div key={g.id} className="rounded-lg border border-[#d4deda] bg-[#f4f7f5] p-3 text-sm">
                 <p className="text-xs font-bold uppercase text-[#27564d]">Observação Oficial Vigente</p>
-                <p className="text-[#14221f]">{g.texto}</p>
+                <p className="text-[#14221f] whitespace-pre-line">
+                  <ObservacaoTexto texto={g.texto} />
+                </p>
               </div>
             ))}
 

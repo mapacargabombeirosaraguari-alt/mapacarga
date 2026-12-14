@@ -13,6 +13,9 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
+  aplicarPrefixoAdminCiente,
+  contemTagAdminCiente,
+  contemTagLegadaComandoCiente,
   diaCivilBrt,
   gerarUid,
   intervaloUtcDiaBrt,
@@ -20,6 +23,7 @@ import {
   p057DepoisMarco,
   sanitizeFirestoreData,
   sha256Hex,
+  substituirTagLegadaPorAdminCiente,
   VIATURA_ITENS_PADRAO,
 } from '../lib/formatters';
 import type {
@@ -539,6 +543,26 @@ export interface PainelPendenciasAdmin {
     ala: string;
     status: string;
   }[];
+  cientesMateriais: {
+    unidade: string;
+    unidadeNome: string;
+    itemId: string;
+    itemNome: string;
+    grupo: string;
+    conjuntoNome?: string;
+    observacaoOficial: string;
+    quantidade: number | null;
+    versaoNumero: number;
+  }[];
+  cientesViatura: {
+    unidade: string;
+    viatura: string;
+    itemId: string;
+    item: string;
+    observacaoOficial: string;
+    versaoNumero: number;
+  }[];
+  legadosComandoCienteCount: number;
   alertasManutencao: AlertaManutencaoAdmin[];
   unidades: UnidadeRecord[];
   gruposPorUnidade: Record<string, string[]>;
@@ -748,6 +772,70 @@ export async function carregarPainelAdmin(): Promise<PainelPendenciasAdmin> {
       Object.entries(mapasMat).map(([u, v]) => [u, Number(v.numero)])
     );
 
+    let legadosComandoCienteCount = 0;
+
+    const cientesMateriais: PainelPendenciasAdmin['cientesMateriais'] = [];
+    Object.entries(mapasMat).forEach(([uid, v]) => {
+      const itensMapa = (v.itens as MaterialItem[]) || [];
+      const byId = new Map(itensMapa.map((x) => [x.id, x]));
+      itensMapa.forEach((it) => {
+        if (!itemAtivo(it) || it.oculto) return;
+        const obs = String(it.observacaoOficial || '').trim();
+        if (!obs) return;
+        if (contemTagLegadaComandoCiente(obs)) legadosComandoCienteCount += 1;
+        if (contemTagAdminCiente(obs)) {
+          const conjPai = it.conjuntoId ? byId.get(it.conjuntoId) : undefined;
+          cientesMateriais.push({
+            unidade: uid,
+            unidadeNome: unidadeNome[uid] || uid,
+            itemId: it.id,
+            itemNome: it.nome,
+            grupo: it.grupo || '',
+            conjuntoNome: conjPai?.nome || '',
+            observacaoOficial: obs,
+            quantidade: it.quantidade ?? null,
+            versaoNumero: Number(v.numero),
+          });
+        }
+      });
+    });
+    cientesMateriais.sort(
+      (a, b) =>
+        a.unidadeNome.localeCompare(b.unidadeNome, 'pt-BR') ||
+        a.grupo.localeCompare(b.grupo, 'pt-BR') ||
+        a.itemNome.localeCompare(b.itemNome, 'pt-BR')
+    );
+
+    const cientesViatura: PainelPendenciasAdmin['cientesViatura'] = [];
+    Object.entries(mapasVtr).forEach(([uid, v]) => {
+      const itensVtr = (v.itens as ViaturaCheckItem[]) || [];
+      itensVtr.forEach((it) => {
+        const obs = String(it.observacaoOficial || '').trim();
+        if (!obs) return;
+        if (contemTagLegadaComandoCiente(obs)) legadosComandoCienteCount += 1;
+        if (contemTagAdminCiente(obs)) {
+          cientesViatura.push({
+            unidade: uid,
+            viatura: unidadeNome[uid] || uid,
+            itemId: it.id,
+            item: nomeVtrItem[it.id] || it.nome,
+            observacaoOficial: obs,
+            versaoNumero: Number(v.numero),
+          });
+        }
+      });
+    });
+    cientesViatura.sort(
+      (a, b) =>
+        a.viatura.localeCompare(b.viatura, 'pt-BR') || a.item.localeCompare(b.item, 'pt-BR')
+    );
+
+    geraisDocs.forEach((g) => {
+      if (contemTagLegadaComandoCiente(g.texto_atual)) {
+        legadosComandoCienteCount += 1;
+      }
+    });
+
     const manutByUnit = new Map<string, ViaturaManutencaoRecord>();
     manutSnap.docs.forEach((d) => {
       const m = d.data() as ViaturaManutencaoRecord;
@@ -804,6 +892,9 @@ export async function carregarPainelAdmin(): Promise<PainelPendenciasAdmin> {
       pendentesViatura,
       geraisPendentes,
       geraisOficiais,
+      cientesMateriais,
+      cientesViatura,
+      legadosComandoCienteCount,
       alertasManutencao,
       unidades,
       gruposPorUnidade,
@@ -823,17 +914,33 @@ export async function aprovarAlteracaoMaterialAdmin(payload: {
   grupo?: string;
   limparObservacao?: boolean;
   desativarItem?: boolean;
+  incorporarAdminCiente?: boolean;
 }): Promise<{ versao: string; numero: number }> {
   const { email } = await getAdminAuth();
-  const limparObs = payload.limparObservacao === true;
-  const desativarItem = payload.desativarItem === true;
-  const descr = limparObs
-    ? ''
-    : validarTextoAdmin(payload.descricao, 800, false, 'descrição oficial');
+  const incorporarCiente = payload.incorporarAdminCiente === true;
+  const limparObs = incorporarCiente ? false : payload.limparObservacao === true;
+  const desativarItem = incorporarCiente ? false : payload.desativarItem === true;
   const altSnap = await getDoc(doc(db, 'alteracoes', payload.id));
   if (!altSnap.exists()) throw new Error('Alteração não encontrada.');
   const a = altSnap.data() as AlteracaoMaterialRecord;
   if (a.status !== 'PENDENTE') throw new Error('Alteração já analisada.');
+
+  const textoBase = incorporarCiente
+    ? String(payload.descricao || '').trim() ||
+      String(a.ultima_observacao || a.descricao_original || '').trim()
+    : payload.descricao;
+
+  const descr = limparObs
+    ? ''
+    : incorporarCiente
+      ? validarTextoAdmin(
+          aplicarPrefixoAdminCiente(textoBase, 800),
+          800,
+          true,
+          'observação com ciência'
+        )
+      : validarTextoAdmin(textoBase, 800, false, 'descrição oficial');
+
   if (a.tipo === 'CONDICAO' && !limparObs && !desativarItem && !descr) {
     throw new Error('Para aprovar uma avaria, descreva a condição oficial visível no mapa ou marque como solucionada.');
   }
@@ -1000,13 +1107,27 @@ export async function aprovarOcorrenciaViaturaAdmin(payload: {
   atualizadoEm: string;
   versaoId: string;
   encerrarObservacao?: boolean;
+  incorporarAdminCiente?: boolean;
 }): Promise<{ id: string; numero: number }> {
   const { email } = await getAdminAuth();
-  const desc = validarTextoAdmin(payload.descricao, 500, false, 'observação oficial');
+  const incorporarCiente = payload.incorporarAdminCiente === true;
   const oSnap = await getDoc(doc(db, 'viatura_ocorrencias', payload.id));
   if (!oSnap.exists()) throw new Error('Ocorrência não encontrada.');
   const o = oSnap.data() as ViaturaOcorrenciaRecord;
   if (o.status !== 'ABERTA') throw new Error('Ocorrência já analisada.');
+
+  const textoBase = incorporarCiente
+    ? String(payload.descricao || '').trim() ||
+      String(o.ultima_confirmacao_obs || o.descricao_original || '').trim()
+    : payload.descricao;
+  const desc = incorporarCiente
+    ? validarTextoAdmin(
+        aplicarPrefixoAdminCiente(textoBase, 500),
+        500,
+        true,
+        'observação oficial com ciência'
+      )
+    : validarTextoAdmin(textoBase, 500, false, 'observação oficial');
 
   const atualizadoReal = o.ultima_confirmacao_em || o.criado_em;
   if (String(payload.atualizadoEm) !== String(atualizadoReal)) {
@@ -1023,7 +1144,7 @@ export async function aprovarOcorrenciaViaturaAdmin(payload: {
   if (!item) throw new Error('Item da viatura não encontrado no mapa.');
 
   const anterior = String(item.observacaoOficial || '');
-  const encerramento = desc === '';
+  const encerramento = !incorporarCiente && desc === '';
   if (encerramento && (!anterior.trim() || payload.encerrarObservacao !== true)) {
     throw new Error(
       !anterior.trim()
@@ -1031,14 +1152,14 @@ export async function aprovarOcorrenciaViaturaAdmin(payload: {
         : 'Confirme expressamente a retirada da observação oficial antes de aprovar.'
     );
   }
-  if (!encerramento && payload.encerrarObservacao === true) {
+  if (!encerramento && !incorporarCiente && payload.encerrarObservacao === true) {
     throw new Error('Pedido inconsistente: retirada de observação com texto não vazio.');
   }
 
   item.observacaoOficial = desc;
   const agora = new Date().toISOString();
   const vvId = gerarUid('VV');
-  const novaVersao: VersaoMapaRecord = {
+  const novaVersao: VersaoMapaRecord = sanitizeFirestoreData({
     id: vvId,
     unidade: o.unidade,
     numero: Number(versao.numero) + 1,
@@ -1046,33 +1167,39 @@ export async function aprovarOcorrenciaViaturaAdmin(payload: {
     autor: email,
     referencia_id: o.id,
     itens: newItems,
-  };
+  });
 
   const batch = writeBatch(db);
   batch.set(doc(db, 'versoes_viatura', vvId), novaVersao);
-  batch.update(doc(db, 'viatura_ocorrencias', o.id), {
-    status: 'APROVADA',
-    fechado_em: agora,
-    fechado_por: email,
-    justificativa_fechamento: desc,
-  });
+  batch.update(
+    doc(db, 'viatura_ocorrencias', o.id),
+    sanitizeFirestoreData({
+      status: 'APROVADA',
+      fechado_em: agora,
+      fechado_por: email,
+      justificativa_fechamento: desc,
+    })
+  );
   const evtId = gerarUid('EVT');
-  batch.set(doc(db, 'auditoria', evtId), {
-    id: evtId,
-    evento: encerramento ? 'VIATURA_OBSERVACAO_ENCERRADA' : 'VIATURA_ALTERACAO_APROVADA',
-    entidade: 'VIATURA',
-    entidade_id: o.id,
-    responsavel: email,
-    momento: agora,
-    detalhes: {
-      unidade: o.unidade,
-      item: o.item_id,
-      versaoAnterior: versao.id,
-      versaoNova: vvId,
-      antes: anterior,
-      depois: desc,
-    },
-  });
+  batch.set(
+    doc(db, 'auditoria', evtId),
+    sanitizeFirestoreData({
+      id: evtId,
+      evento: encerramento ? 'VIATURA_OBSERVACAO_ENCERRADA' : 'VIATURA_ALTERACAO_APROVADA',
+      entidade: 'VIATURA',
+      entidade_id: o.id,
+      responsavel: email,
+      momento: agora,
+      detalhes: {
+        unidade: o.unidade,
+        item: o.item_id,
+        versaoAnterior: versao.id,
+        versaoNova: vvId,
+        antes: anterior,
+        depois: desc,
+      },
+    })
+  );
   await batch.commit();
   invalidarCacheAdmin(o.unidade);
   return { id: vvId, numero: novaVersao.numero };
@@ -1120,6 +1247,7 @@ export async function decidirGeralAdmin(payload: {
   acao: 'APROVAR' | 'REJEITAR' | 'ENCERRAR';
   observacao: string;
   atualizadoEm: string;
+  incorporarAdminCiente?: boolean;
 }): Promise<{ id: string; status: string; versao: number | null }> {
   const { email } = await getAdminAuth();
   if (!['APROVAR', 'REJEITAR', 'ENCERRAR'].includes(payload.acao)) {
@@ -1138,12 +1266,18 @@ export async function decidirGeralAdmin(payload: {
     throw new Error('Esta ocorrência já foi encerrada ou analisada.');
   }
 
-  const texto = validarTextoAdmin(
-    payload.observacao,
-    1000,
-    payload.acao !== 'APROVAR',
-    'observação / justificativa'
-  );
+  const incorporarCiente = payload.acao === 'APROVAR' && payload.incorporarAdminCiente === true;
+  const obsBase = incorporarCiente
+    ? String(payload.observacao || '').trim() || String(g.texto_atual || '').trim()
+    : payload.observacao;
+  const texto = incorporarCiente
+    ? validarTextoAdmin(
+        aplicarPrefixoAdminCiente(obsBase, 1000),
+        1000,
+        true,
+        'observação oficial com ciência'
+      )
+    : validarTextoAdmin(obsBase, 1000, payload.acao !== 'APROVAR', 'observação / justificativa');
   const agora = new Date().toISOString();
   const batch = writeBatch(db);
 
@@ -1154,58 +1288,283 @@ export async function decidirGeralAdmin(payload: {
     const antes = await lerUltimaVersao(col, g.unidade);
     versaoNovaId = gerarUid(g.modalidade === 'MATERIAIS' ? 'VER' : 'VV');
     versaoNovaNum = Number(antes.numero) + 1;
-    batch.set(doc(db, col, versaoNovaId), {
-      id: versaoNovaId,
-      unidade: g.unidade,
-      numero: versaoNovaNum,
-      criado_em: agora,
-      autor: email,
-      referencia_id: g.id,
-      itens: antes.itens,
-    });
+    batch.set(
+      doc(db, col, versaoNovaId),
+      sanitizeFirestoreData({
+        id: versaoNovaId,
+        unidade: g.unidade,
+        numero: versaoNovaNum,
+        criado_em: agora,
+        autor: email,
+        referencia_id: g.id,
+        itens: antes.itens,
+      })
+    );
   }
 
   const novoStatus =
     payload.acao === 'APROVAR' ? 'APROVADA' : payload.acao === 'REJEITAR' ? 'REJEITADA' : 'ENCERRADA';
 
-  batch.update(doc(db, 'gerais', g.id), {
-    status: novoStatus,
-    texto_atual: payload.acao === 'APROVAR' && texto ? texto : g.texto_atual,
-    atualizado_em: agora,
-    fechado_em: payload.acao === 'APROVAR' ? '' : agora,
-    decisao: texto,
-    versao_aprovada: versaoNovaId || g.versao_aprovada || '',
-  });
+  batch.update(
+    doc(db, 'gerais', g.id),
+    sanitizeFirestoreData({
+      status: novoStatus,
+      texto_atual: payload.acao === 'APROVAR' && texto ? texto : g.texto_atual,
+      atualizado_em: agora,
+      fechado_em: payload.acao === 'APROVAR' ? '' : agora,
+      decisao: texto,
+      versao_aprovada: versaoNovaId || g.versao_aprovada || '',
+    })
+  );
 
   const histId = gerarUid('EG48');
-  batch.set(doc(db, 'gerais_historico', histId), {
-    id: histId,
-    ocorrencia_id: g.id,
-    recebimento_id: '',
-    acao: `ADMIN_${payload.acao}`,
-    texto_anterior: g.texto_atual,
-    texto_novo: texto || g.texto_atual,
-    militar_id: email,
-    militar_nome: 'ADMIN',
-    ala_id: '',
-    ala_nome: '',
-    criado_em: agora,
-  });
+  batch.set(
+    doc(db, 'gerais_historico', histId),
+    sanitizeFirestoreData({
+      id: histId,
+      ocorrencia_id: g.id,
+      recebimento_id: '',
+      acao: `ADMIN_${payload.acao}`,
+      texto_anterior: g.texto_atual,
+      texto_novo: texto || g.texto_atual,
+      militar_id: email,
+      militar_nome: 'ADMIN',
+      ala_id: '',
+      ala_nome: '',
+      criado_em: agora,
+    })
+  );
 
   const evtId = gerarUid('EVT');
-  batch.set(doc(db, 'auditoria', evtId), {
-    id: evtId,
-    evento: `P048_GERAL_ADMIN_${payload.acao}`,
-    entidade: 'OCORRENCIA_GERAL',
-    entidade_id: g.id,
-    responsavel: email,
-    momento: agora,
-    detalhes: { unidade: g.unidade, modalidade: g.modalidade, versao: versaoNovaId, justificativa: texto },
-  });
+  batch.set(
+    doc(db, 'auditoria', evtId),
+    sanitizeFirestoreData({
+      id: evtId,
+      evento: `P048_GERAL_ADMIN_${payload.acao}`,
+      entidade: 'OCORRENCIA_GERAL',
+      entidade_id: g.id,
+      responsavel: email,
+      momento: agora,
+      detalhes: { unidade: g.unidade, modalidade: g.modalidade, versao: versaoNovaId, justificativa: texto },
+    })
+  );
 
   await batch.commit();
   invalidarCacheAdmin(g.unidade);
   return { id: g.id, status: novoStatus, versao: versaoNovaNum };
+}
+
+export async function padronizarTagAdminCienteLegacyAdmin(): Promise<{
+  versoesMat: number;
+  versoesVtr: number;
+  gerais: number;
+  itensAtualizados: number;
+}> {
+  const { email } = await getAdminAuth();
+  const [unidadesSnap, geraisSnap, altAprovSnap, vtrAprovSnap] = await Promise.all([
+    getDocs(collection(db, 'unidades')),
+    getDocs(query(collection(db, 'gerais'), where('status', 'in', ['PENDENTE', 'APROVADA']), limit(400))),
+    getDocs(query(collection(db, 'alteracoes'), where('status', '==', 'APROVADA'), limit(400))),
+    getDocs(query(collection(db, 'viatura_ocorrencias'), where('status', '==', 'APROVADA'), limit(400))),
+  ]);
+
+  const unidades = unidadesSnap.docs
+    .map((d) => d.data() as UnidadeRecord)
+    .filter((u) => u.ativo && !u.oculto);
+
+  const agora = new Date().toISOString();
+  const batches: ReturnType<typeof writeBatch>[] = [writeBatch(db)];
+  let opsNoBatchAtual = 0;
+  const nextBatch = () => {
+    if (opsNoBatchAtual >= 400) {
+      batches.push(writeBatch(db));
+      opsNoBatchAtual = 0;
+    }
+    opsNoBatchAtual += 1;
+    return batches[batches.length - 1];
+  };
+
+  let versoesMat = 0;
+  let versoesVtr = 0;
+  let gerais = 0;
+  let itensAtualizados = 0;
+
+  await Promise.all(
+    unidades.map(async (u) => {
+      if (u.materiais) {
+        try {
+          const ver = await lerUltimaVersao('versoes', u.id, true);
+          const itens: MaterialItem[] = JSON.parse(JSON.stringify(ver.itens || []));
+          let countUn = 0;
+          itens.forEach((it) => {
+            if (contemTagLegadaComandoCiente(it.observacaoOficial)) {
+              it.observacaoOficial = substituirTagLegadaPorAdminCiente(
+                String(it.observacaoOficial || '')
+              ).slice(0, 800);
+              countUn += 1;
+            }
+          });
+          if (countUn > 0) {
+            const verId = gerarUid('VER');
+            const evtId = gerarUid('EVT');
+            nextBatch().set(
+              doc(db, 'versoes', verId),
+              sanitizeFirestoreData({
+                id: verId,
+                unidade: u.id,
+                numero: Number(ver.numero) + 1,
+                criado_em: agora,
+                autor: email,
+                referencia_id: 'PADRONIZACAO_ADMIN_CIENTE',
+                itens,
+              })
+            );
+            nextBatch().set(
+              doc(db, 'auditoria', evtId),
+              sanitizeFirestoreData({
+                id: evtId,
+                evento: 'PADRONIZACAO_TAG_ADMIN_CIENTE',
+                entidade: 'VERSAO_MAPA',
+                entidade_id: verId,
+                responsavel: email,
+                momento: agora,
+                detalhes: { unidade: u.id, modalidade: 'MATERIAIS', itensAtualizados: countUn },
+              })
+            );
+            versoesMat += 1;
+            itensAtualizados += countUn;
+          }
+        } catch {
+          // unidade sem snapshot material
+        }
+      }
+
+      if (u.viatura) {
+        try {
+          const ver = await lerUltimaVersao('versoes_viatura', u.id, true);
+          const itens: ViaturaCheckItem[] = JSON.parse(JSON.stringify(ver.itens || []));
+          let countVtr = 0;
+          itens.forEach((it) => {
+            if (contemTagLegadaComandoCiente(it.observacaoOficial)) {
+              it.observacaoOficial = substituirTagLegadaPorAdminCiente(
+                String(it.observacaoOficial || '')
+              ).slice(0, 500);
+              countVtr += 1;
+            }
+          });
+          if (countVtr > 0) {
+            const vvId = gerarUid('VV');
+            const evtId = gerarUid('EVT');
+            nextBatch().set(
+              doc(db, 'versoes_viatura', vvId),
+              sanitizeFirestoreData({
+                id: vvId,
+                unidade: u.id,
+                numero: Number(ver.numero) + 1,
+                criado_em: agora,
+                autor: email,
+                referencia_id: 'PADRONIZACAO_ADMIN_CIENTE',
+                itens,
+              })
+            );
+            nextBatch().set(
+              doc(db, 'auditoria', evtId),
+              sanitizeFirestoreData({
+                id: evtId,
+                evento: 'PADRONIZACAO_TAG_ADMIN_CIENTE',
+                entidade: 'VERSAO_VIATURA',
+                entidade_id: vvId,
+                responsavel: email,
+                momento: agora,
+                detalhes: { unidade: u.id, modalidade: 'VIATURA', itensAtualizados: countVtr },
+              })
+            );
+            versoesVtr += 1;
+            itensAtualizados += countVtr;
+          }
+        } catch {
+          // unidade sem snapshot viatura
+        }
+      }
+    })
+  );
+
+  geraisSnap.docs.forEach((d) => {
+    const g = d.data() as GeralRecord;
+    const mudouTexto = contemTagLegadaComandoCiente(g.texto_atual);
+    const mudouDecisao = contemTagLegadaComandoCiente(g.decisao);
+    if (!mudouTexto && !mudouDecisao) return;
+    const novoTexto = mudouTexto
+      ? substituirTagLegadaPorAdminCiente(String(g.texto_atual || '')).slice(0, 1000)
+      : g.texto_atual;
+    const novaDecisao = mudouDecisao
+      ? substituirTagLegadaPorAdminCiente(String(g.decisao || '')).slice(0, 1000)
+      : g.decisao;
+    nextBatch().update(
+      doc(db, 'gerais', g.id),
+      sanitizeFirestoreData({
+        texto_atual: novoTexto,
+        decisao: novaDecisao ?? '',
+        atualizado_em: agora,
+      })
+    );
+    const histId = gerarUid('EG48');
+    nextBatch().set(
+      doc(db, 'gerais_historico', histId),
+      sanitizeFirestoreData({
+        id: histId,
+        ocorrencia_id: g.id,
+        recebimento_id: '',
+        acao: 'ADMIN_PADRONIZAR_TAG',
+        texto_anterior: g.texto_atual,
+        texto_novo: novoTexto,
+        militar_id: email,
+        militar_nome: 'ADMIN',
+        ala_id: '',
+        ala_nome: '',
+        criado_em: agora,
+      })
+    );
+    gerais += 1;
+    itensAtualizados += 1;
+  });
+
+  altAprovSnap.docs.forEach((d) => {
+    const a = d.data() as AlteracaoMaterialRecord;
+    if (contemTagLegadaComandoCiente(a.descricao_aprovada)) {
+      nextBatch().update(
+        doc(db, 'alteracoes', a.id),
+        sanitizeFirestoreData({
+          descricao_aprovada: substituirTagLegadaPorAdminCiente(
+            String(a.descricao_aprovada || '')
+          ).slice(0, 800),
+        })
+      );
+    }
+  });
+
+  vtrAprovSnap.docs.forEach((d) => {
+    const o = d.data() as ViaturaOcorrenciaRecord;
+    if (contemTagLegadaComandoCiente(o.justificativa_fechamento)) {
+      nextBatch().update(
+        doc(db, 'viatura_ocorrencias', o.id),
+        sanitizeFirestoreData({
+          justificativa_fechamento: substituirTagLegadaPorAdminCiente(
+            String(o.justificativa_fechamento || '')
+          ).slice(0, 500),
+        })
+      );
+    }
+  });
+
+  if (opsNoBatchAtual > 0 || batches.length > 1) {
+    for (const b of batches) {
+      await b.commit();
+    }
+  }
+
+  invalidarCacheAdmin();
+  return { versoesMat, versoesVtr, gerais, itensAtualizados };
 }
 
 // ============================================================

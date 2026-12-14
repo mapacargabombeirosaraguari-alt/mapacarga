@@ -120,6 +120,40 @@ export function nomeItemViaturaLimpo(texto: string): string {
   return String(texto || '').replace(/\s*\(QUANDO APLICÁVEL\)\s*$/i, '').trim();
 }
 
+export const TAG_ADMIN_CIENTE = '[RECEBIDO / ADMIN CIENTE]';
+export const TAG_LEGADA_COMANDO_CIENTE = '[RECEBIDO E COMANDO CIENTE]';
+
+const REGEX_TAG_LEGADA_COMANDO_CIENTE = /\[\s*RECEBIDO\s+E\s+COMANDO\s+CIENTE\s*\]/i;
+const REGEX_TAG_LEGADA_COMANDO_CIENTE_GLOBAL = /\[\s*RECEBIDO\s+E\s+COMANDO\s+CIENTE\s*\]/gi;
+const REGEX_TAG_CIENTE_QUALQUER = /\[\s*RECEBIDO\s*(?:\/|E)\s*(?:ADMIN|ADM|COMANDO)\s+CIENTE\s*\]/i;
+const REGEX_PREFIXO_CIENTE_INICIO =
+  /^(?:\[\s*RECEBIDO\s*(?:\/|E)\s*(?:ADMIN|ADM|COMANDO)\s+CIENTE\s*\]\s*[-:—]?\s*)+/i;
+
+export function contemTagLegadaComandoCiente(texto?: string | null): boolean {
+  return REGEX_TAG_LEGADA_COMANDO_CIENTE.test(String(texto || ''));
+}
+
+export function contemTagAdminCiente(texto?: string | null): boolean {
+  return REGEX_TAG_CIENTE_QUALQUER.test(String(texto || ''));
+}
+
+export function substituirTagLegadaPorAdminCiente(texto: string): string {
+  return String(texto || '').replace(REGEX_TAG_LEGADA_COMANDO_CIENTE_GLOBAL, TAG_ADMIN_CIENTE);
+}
+
+export function aplicarPrefixoAdminCiente(texto: string, maxLen?: number): string {
+  const semPrefixo = String(texto || '')
+    .trim()
+    .replace(REGEX_PREFIXO_CIENTE_INICIO, '')
+    .trim();
+  const limpo = substituirTagLegadaPorAdminCiente(semPrefixo);
+  const combinado = limpo ? `${TAG_ADMIN_CIENTE} ${limpo}` : TAG_ADMIN_CIENTE;
+  if (maxLen && combinado.length > maxLen) {
+    return combinado.slice(0, maxLen).trimEnd();
+  }
+  return combinado;
+}
+
 export function normalizarBusca(s: string): string {
   return String(s || '')
     .normalize('NFD')

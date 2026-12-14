@@ -43,6 +43,7 @@ import {
   type CatalogoUnidadeData,
   type ChecklistViaturaAdminData,
 } from '../../services/adminService';
+import { ObservacaoTexto } from '../ObservacaoTexto';
 import type { MaterialItem, UnidadeRecord, ViaturaCheckItem } from '../../types/domain';
 import { Modal } from '../Modal';
 import { RealocarMaterialModal, type RealocarMaterialTarget } from './RealocarMaterialModal';
@@ -609,7 +610,8 @@ export function AdminCatalogoTab({ unidades, onRefreshPainel }: AdminCatalogoTab
                       </div>
                       {it.observacaoOficial ? (
                         <p className="text-xs text-[#27564d] bg-[#f4f7f5] border border-[#d4deda] rounded px-2.5 py-1.5 whitespace-pre-line">
-                          <strong>Obs. oficial vigente:</strong> {it.observacaoOficial}
+                          <strong>Obs. oficial vigente:</strong>{' '}
+                          <ObservacaoTexto texto={it.observacaoOficial} />
                         </p>
                       ) : (
                         <p className="text-xs text-[#556b65]">Sem observação oficial publicada.</p>
@@ -799,10 +801,16 @@ export function AdminCatalogoTab({ unidades, onRefreshPainel }: AdminCatalogoTab
                     {tituloExibicao(it)}
                   </p>
                   {(it.patrimonio || obs || it.conjuntoId) && (
-                    <p className="text-xs text-[#556b65]">
+                    <p className="text-xs text-[#556b65] whitespace-pre-line">
                       {it.patrimonio ? `Patrimônio: ${it.patrimonio} • ` : ''}
                       {it.conjuntoId ? `Vinculado ao conjunto ${it.conjuntoId} • ` : ''}
-                      {obs ? `Obs. oficial: ${obs}` : ''}
+                      {obs ? (
+                        <>
+                          Obs. oficial: <ObservacaoTexto texto={obs} />
+                        </>
+                      ) : (
+                        ''
+                      )}
                     </p>
                   )}
                 </div>

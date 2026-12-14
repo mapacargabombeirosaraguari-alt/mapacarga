@@ -24,6 +24,7 @@ import {
   formatarResumoWhatsAppCBU,
   type RelatorioCbuData,
 } from '../services/publicService';
+import { ObservacaoTexto } from './ObservacaoTexto';
 
 export function RelatorioCbuView() {
   const hojeBrt = diaCivilBrt();
@@ -285,7 +286,9 @@ export function RelatorioCbuView() {
                     <p className="font-semibold text-[#14221f]">
                       [{o.unidade} • {o.modalidade}] {o.item}
                     </p>
-                    <p className="text-[#556b65] mt-0.5">{o.descricao}</p>
+                    <p className="text-[#556b65] mt-0.5 whitespace-pre-line">
+                      <ObservacaoTexto texto={o.descricao} />
+                    </p>
                   </div>
                 ))}
               </div>

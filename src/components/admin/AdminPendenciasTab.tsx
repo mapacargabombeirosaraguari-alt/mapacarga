@@ -3,25 +3,36 @@ import {
   ArrowRightLeft,
   CheckCircle2,
   ClipboardList,
+  FileCheck2,
   Image as ImageIcon,
   Loader2,
   MessageSquareWarning,
+  Printer,
+  RefreshCw,
   Truck,
   XCircle,
 } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
-import { fmtDataHora, traduzirErroAmigavel } from '../../lib/formatters';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  contemTagAdminCiente,
+  fmtDataHora,
+  TAG_ADMIN_CIENTE,
+  TAG_LEGADA_COMANDO_CIENTE,
+  traduzirErroAmigavel,
+} from '../../lib/formatters';
 import {
   abrirFotoAdmin,
   aprovarAlteracaoMaterialAdmin,
   aprovarOcorrenciaViaturaAdmin,
   decidirGeralAdmin,
+  padronizarTagAdminCienteLegacyAdmin,
   rejeitarAlteracaoMaterialAdmin,
   rejeitarOcorrenciaViaturaAdmin,
   type PainelPendenciasAdmin,
   type PendenciaAbertaItemResumo,
 } from '../../services/adminService';
 import { Modal } from '../Modal';
+import { ObservacaoTexto } from '../ObservacaoTexto';
 import { RealocarMaterialModal, type RealocarMaterialTarget } from './RealocarMaterialModal';
 
 interface AdminPendenciasTabProps {
@@ -68,6 +79,20 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
     item: RealocarMaterialTarget;
     pendencia: PendenciaAbertaItemResumo;
   } | null>(null);
+
+  const [padronizandoTags, setPadronizandoTags] = useState(false);
+  const [printScope, setPrintScope] = useState<'materiais' | 'viaturas' | 'gerais' | null>(null);
+
+  const geraisCientes = useMemo(
+    () => painel.geraisOficiais.filter((g) => contemTagAdminCiente(g.texto)),
+    [painel.geraisOficiais]
+  );
+
+  useEffect(() => {
+    const onAfterPrint = () => setPrintScope(null);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => window.removeEventListener('afterprint', onAfterPrint);
+  }, []);
 
   useEffect(() => {
     const md: Record<string, string> = {};
@@ -146,6 +171,30 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
     }
   };
 
+  const incorporarCienteMaterial = async (m: PainelPendenciasAdmin['pendentesMateriais'][number]) => {
+    setBusyId(m.id);
+    setError('');
+    setFeedback('');
+    try {
+      const res = await aprovarAlteracaoMaterialAdmin({
+        id: m.id,
+        descricao: matDesc[m.id] ?? '',
+        quantidade: m.tipo === 'QUANTIDADE' ? matQty[m.id] : undefined,
+        atualizadoEm: m.atualizadoEm,
+        grupo: matGrupo[m.id] || undefined,
+        incorporarAdminCiente: true,
+      });
+      setFeedback(
+        `${m.itemNome} incorporado ao mapa com ${TAG_ADMIN_CIENTE} na versão #${res.numero} de ${m.unidadeNome || m.unidade}.`
+      );
+      await onRefresh();
+    } catch (err) {
+      setError(traduzirErroAmigavel(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const aprovarViatura = async (v: PainelPendenciasAdmin['pendentesViatura'][number]) => {
     setBusyId(v.id);
     setError('');
@@ -159,6 +208,29 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
         encerrarObservacao: vtrEncerrar[v.id] === true,
       });
       setFeedback(`Viatura ${v.unidade} atualizada para a versão #${res.numero}.`);
+      await onRefresh();
+    } catch (err) {
+      setError(traduzirErroAmigavel(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const incorporarCienteViatura = async (v: PainelPendenciasAdmin['pendentesViatura'][number]) => {
+    setBusyId(v.id);
+    setError('');
+    setFeedback('');
+    try {
+      const res = await aprovarOcorrenciaViaturaAdmin({
+        id: v.id,
+        descricao: vtrDesc[v.id] ?? '',
+        atualizadoEm: v.atualizadoEm,
+        versaoId: v.versaoId,
+        incorporarAdminCiente: true,
+      });
+      setFeedback(
+        `${v.viatura} (${v.item}) incorporado com ${TAG_ADMIN_CIENTE} na versão #${res.numero}.`
+      );
       await onRefresh();
     } catch (err) {
       setError(traduzirErroAmigavel(err));
@@ -185,6 +257,53 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
     } finally {
       setBusyId(null);
     }
+  };
+
+  const incorporarCienteGeral = async (g: PainelPendenciasAdmin['geraisPendentes'][number]) => {
+    setBusyId(g.id);
+    setError('');
+    setFeedback('');
+    try {
+      await decidirGeralAdmin({
+        id: g.id,
+        acao: 'APROVAR',
+        observacao: geralObs[g.id] ?? g.texto,
+        atualizadoEm: g.atualizadoEm,
+        incorporarAdminCiente: true,
+      });
+      setFeedback(
+        `Ocorrência geral de ${g.nomeUnidade} incorporada com ${TAG_ADMIN_CIENTE} no mapa oficial.`
+      );
+      await onRefresh();
+    } catch (err) {
+      setError(traduzirErroAmigavel(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const padronizarTagsLegadas = async () => {
+    setPadronizandoTags(true);
+    setError('');
+    setFeedback('');
+    try {
+      const res = await padronizarTagAdminCienteLegacyAdmin();
+      setFeedback(
+        `Padronização concluída: ${res.itensAtualizados} registro(s) atualizado(s) para ${TAG_ADMIN_CIENTE} (${res.versoesMat} versão(ões) de materiais, ${res.versoesVtr} de viaturas e ${res.gerais} geral(is)).`
+      );
+      await onRefresh();
+    } catch (err) {
+      setError(traduzirErroAmigavel(err));
+    } finally {
+      setPadronizandoTags(false);
+    }
+  };
+
+  const dispararImpressao = (escopo: 'materiais' | 'viaturas' | 'gerais') => {
+    setPrintScope(escopo);
+    window.setTimeout(() => {
+      window.print();
+    }, 60);
   };
 
   const confirmarModalRejeicao = async (e: React.FormEvent) => {
@@ -232,70 +351,118 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
   };
 
   const totalGerais = painel.geraisPendentes.length + painel.geraisOficiais.length;
+  const modalidadeImpressao = printScope ?? sub;
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => setSub('materiais')}
-          className={`min-h-[42px] inline-flex items-center gap-2 rounded-lg px-4 text-sm font-semibold border transition-colors ${
-            sub === 'materiais'
-              ? 'bg-[#27564d] text-white border-[#27564d]'
-              : 'bg-white text-[#14221f] border-[#d4deda] hover:bg-[#f4f7f5]'
-          }`}
-        >
-          <ClipboardList className="w-4 h-4" />
-          Materiais ({painel.pendentesMateriais.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setSub('viaturas')}
-          className={`min-h-[42px] inline-flex items-center gap-2 rounded-lg px-4 text-sm font-semibold border transition-colors ${
-            sub === 'viaturas'
-              ? 'bg-[#27564d] text-white border-[#27564d]'
-              : 'bg-white text-[#14221f] border-[#d4deda] hover:bg-[#f4f7f5]'
-          }`}
-        >
-          <Truck className="w-4 h-4" />
-          Viaturas ({painel.pendentesViatura.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setSub('gerais')}
-          className={`min-h-[42px] inline-flex items-center gap-2 rounded-lg px-4 text-sm font-semibold border transition-colors ${
-            sub === 'gerais'
-              ? 'bg-[#27564d] text-white border-[#27564d]'
-              : 'bg-white text-[#14221f] border-[#d4deda] hover:bg-[#f4f7f5]'
-          }`}
-        >
-          <MessageSquareWarning className="w-4 h-4" />
-          Ocorrências Gerais ({totalGerais})
-        </button>
-      </div>
-
-      {error && (
-        <div className="bg-red-50 border border-red-200 rounded-xl p-3.5 flex items-start gap-2.5 text-sm text-[#a62626]">
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{error}</span>
+    <>
+      <div className="space-y-4 no-print">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setSub('materiais')}
+            className={`min-h-[42px] inline-flex items-center gap-2 rounded-lg px-4 text-sm font-semibold border transition-colors ${
+              sub === 'materiais'
+                ? 'bg-[#27564d] text-white border-[#27564d]'
+                : 'bg-white text-[#14221f] border-[#d4deda] hover:bg-[#f4f7f5]'
+            }`}
+          >
+            <ClipboardList className="w-4 h-4" />
+            Materiais ({painel.pendentesMateriais.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSub('viaturas')}
+            className={`min-h-[42px] inline-flex items-center gap-2 rounded-lg px-4 text-sm font-semibold border transition-colors ${
+              sub === 'viaturas'
+                ? 'bg-[#27564d] text-white border-[#27564d]'
+                : 'bg-white text-[#14221f] border-[#d4deda] hover:bg-[#f4f7f5]'
+            }`}
+          >
+            <Truck className="w-4 h-4" />
+            Viaturas ({painel.pendentesViatura.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSub('gerais')}
+            className={`min-h-[42px] inline-flex items-center gap-2 rounded-lg px-4 text-sm font-semibold border transition-colors ${
+              sub === 'gerais'
+                ? 'bg-[#27564d] text-white border-[#27564d]'
+                : 'bg-white text-[#14221f] border-[#d4deda] hover:bg-[#f4f7f5]'
+            }`}
+          >
+            <MessageSquareWarning className="w-4 h-4" />
+            Ocorrências Gerais ({totalGerais})
+          </button>
         </div>
-      )}
 
-      {feedback && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 flex items-start gap-2.5 text-sm text-[#1b5e3d]">
-          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{feedback}</span>
-        </div>
-      )}
-
-      {sub === 'materiais' && (
-        <div className="space-y-3">
-          {painel.pendentesMateriais.length === 0 ? (
-            <div className="bg-white border border-[#d4deda] rounded-xl p-8 text-center text-sm text-[#556b65]">
-              Nenhuma alteração de material aguardando decisão administrativa.
+        {painel.legadosComandoCienteCount > 0 && (
+          <div className="bg-amber-50 border border-amber-300 rounded-xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5 text-xs">
+              <p className="font-bold text-[#9e5a08] text-sm">
+                Padronização de marcação antiga ({painel.legadosComandoCienteCount} registro(s))
+              </p>
+              <p className="text-[#14221f]">
+                Foram encontrados registros usando <strong>{TAG_LEGADA_COMANDO_CIENTE}</strong>. Converta todos em lote para{' '}
+                <strong className="text-[#a62626]">{TAG_ADMIN_CIENTE}</strong>.
+              </p>
             </div>
-          ) : (
-            painel.pendentesMateriais.map((m) => (
+            <button
+              type="button"
+              disabled={padronizandoTags || Boolean(busyId)}
+              onClick={padronizarTagsLegadas}
+              className="min-h-[40px] shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-[#a62626] hover:bg-red-800 text-white text-xs font-semibold px-3.5 disabled:opacity-60"
+            >
+              {padronizandoTags ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <RefreshCw className="w-4 h-4" />
+              )}
+              Padronizar para {TAG_ADMIN_CIENTE}
+            </button>
+          </div>
+        )}
+
+        {error && (
+          <div className="bg-red-50 border border-red-200 rounded-xl p-3.5 flex items-start gap-2.5 text-sm text-[#a62626]">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {feedback && (
+          <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 flex items-start gap-2.5 text-sm text-[#1b5e3d]">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{feedback}</span>
+          </div>
+        )}
+
+        {sub === 'materiais' && (
+          <div className="space-y-3">
+            <div className="bg-white border border-[#d4deda] rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-[#556b65]">
+                <span className="font-bold text-[#14221f] text-sm">Materiais — Pendências e Ciência Administrativa</span>
+                <p className="mt-0.5">
+                  Pendentes ainda não processados: <strong className="font-mono-num text-[#14221f]">{painel.pendentesMateriais.length}</strong> • Incorporados com{' '}
+                  <strong className="text-[#a62626]">{TAG_ADMIN_CIENTE}</strong>:{' '}
+                  <strong className="font-mono-num text-[#14221f]">{painel.cientesMateriais.length}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => dispararImpressao('materiais')}
+                className="min-h-[40px] shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-[#27564d] bg-[#f4f7f5] hover:bg-[#e6efec] px-3.5 text-xs font-semibold text-[#1b3d37]"
+              >
+                <Printer className="w-4 h-4" />
+                Imprimir Pendentes e Cientes
+              </button>
+            </div>
+
+            {painel.pendentesMateriais.length === 0 ? (
+              <div className="bg-white border border-[#d4deda] rounded-xl p-8 text-center text-sm text-[#556b65]">
+                Nenhuma alteração de material aguardando decisão administrativa.
+              </div>
+            ) : (
+              painel.pendentesMateriais.map((m) => (
               <div
                 key={m.id}
                 className="bg-white border border-[#d4deda] rounded-xl p-4 space-y-3"
@@ -342,7 +509,8 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
 
                 {m.observacaoOficialAtual && (
                   <div className="bg-amber-50 border border-amber-200 rounded-lg p-2.5 text-xs text-[#14221f] whitespace-pre-line">
-                    <strong>Observação oficial vigente no mapa:</strong> {m.observacaoOficialAtual}
+                    <strong>Observação oficial vigente no mapa:</strong>{' '}
+                    <ObservacaoTexto texto={m.observacaoOficialAtual} />
                   </div>
                 )}
 
@@ -526,6 +694,20 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
                   <button
                     type="button"
                     disabled={busyId === m.id}
+                    onClick={() => incorporarCienteMaterial(m)}
+                    title={`Incorpora no mapa oficial com o prefixo ${TAG_ADMIN_CIENTE}`}
+                    className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-[#a62626] bg-red-50 hover:bg-red-100 text-[#a62626] text-xs font-bold px-4 disabled:opacity-60"
+                  >
+                    {busyId === m.id ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <FileCheck2 className="w-4 h-4" />
+                    )}
+                    Incorporar [ADMIN CIENTE]
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === m.id}
                     onClick={() => aprovarMaterial(m)}
                     className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg bg-[#27564d] hover:bg-[#1b3d37] text-white text-xs font-semibold px-4 disabled:opacity-60"
                   >
@@ -545,6 +727,25 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
 
       {sub === 'viaturas' && (
         <div className="space-y-3">
+          <div className="bg-white border border-[#d4deda] rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-[#556b65]">
+              <span className="font-bold text-[#14221f] text-sm">Viaturas — Ocorrências Pendentes e Ciência Administrativa</span>
+              <p className="mt-0.5">
+                Ocorrências abertas: <strong className="font-mono-num text-[#14221f]">{painel.pendentesViatura.length}</strong> • Sistemas com{' '}
+                <strong className="text-[#a62626]">{TAG_ADMIN_CIENTE}</strong>:{' '}
+                <strong className="font-mono-num text-[#14221f]">{painel.cientesViatura.length}</strong>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => dispararImpressao('viaturas')}
+              className="min-h-[40px] shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-[#27564d] bg-[#f4f7f5] hover:bg-[#e6efec] px-3.5 text-xs font-semibold text-[#1b3d37]"
+            >
+              <Printer className="w-4 h-4" />
+              Imprimir Pendentes e Cientes
+            </button>
+          </div>
+
           {painel.pendentesViatura.length === 0 ? (
             <div className="bg-white border border-[#d4deda] rounded-xl p-8 text-center text-sm text-[#556b65]">
               Nenhuma ocorrência de viatura aberta aguardando decisão.
@@ -574,8 +775,9 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
                 </div>
 
                 {v.observacaoAtual && (
-                  <div className="bg-amber-50 border border-amber-200 rounded-lg p-2.5 text-xs text-[#14221f]">
-                    <strong>Observação oficial vigente no mapa:</strong> {v.observacaoAtual}
+                  <div className="bg-amber-50 border border-amber-200 rounded-lg p-2.5 text-xs text-[#14221f] whitespace-pre-line">
+                    <strong>Observação oficial vigente no mapa:</strong>{' '}
+                    <ObservacaoTexto texto={v.observacaoAtual} />
                   </div>
                 )}
 
@@ -666,6 +868,20 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
                   <button
                     type="button"
                     disabled={busyId === v.id}
+                    onClick={() => incorporarCienteViatura(v)}
+                    title={`Incorpora ao checklist oficial com o prefixo ${TAG_ADMIN_CIENTE}`}
+                    className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-[#a62626] bg-red-50 hover:bg-red-100 text-[#a62626] text-xs font-bold px-4 disabled:opacity-60"
+                  >
+                    {busyId === v.id ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <FileCheck2 className="w-4 h-4" />
+                    )}
+                    Incorporar [ADMIN CIENTE]
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === v.id}
                     onClick={() => aprovarViatura(v)}
                     className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg bg-[#27564d] hover:bg-[#1b3d37] text-white text-xs font-semibold px-4 disabled:opacity-60"
                   >
@@ -685,6 +901,25 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
 
       {sub === 'gerais' && (
         <div className="space-y-5">
+          <div className="bg-white border border-[#d4deda] rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-[#556b65]">
+              <span className="font-bold text-[#14221f] text-sm">Ocorrências Gerais — Pendentes e Ciência Administrativa</span>
+              <p className="mt-0.5">
+                Pendentes de análise: <strong className="font-mono-num text-[#14221f]">{painel.geraisPendentes.length}</strong> • Incorporadas com{' '}
+                <strong className="text-[#a62626]">{TAG_ADMIN_CIENTE}</strong>:{' '}
+                <strong className="font-mono-num text-[#14221f]">{geraisCientes.length}</strong>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => dispararImpressao('gerais')}
+              className="min-h-[40px] shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-[#27564d] bg-[#f4f7f5] hover:bg-[#e6efec] px-3.5 text-xs font-semibold text-[#1b3d37]"
+            >
+              <Printer className="w-4 h-4" />
+              Imprimir Pendentes e Cientes
+            </button>
+          </div>
+
           <div className="space-y-3">
             <h3 className="text-sm font-bold uppercase tracking-wider text-[#556b65]">
               Gerais Pendentes de Análise ({painel.geraisPendentes.length})
@@ -734,6 +969,20 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
                     <button
                       type="button"
                       disabled={busyId === g.id}
+                      onClick={() => incorporarCienteGeral(g)}
+                      title={`Aprova no mapa oficial com o prefixo ${TAG_ADMIN_CIENTE}`}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#a62626] bg-red-50 hover:bg-red-100 text-[#a62626] text-xs font-bold px-3.5 disabled:opacity-60"
+                    >
+                      {busyId === g.id ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <FileCheck2 className="w-4 h-4" />
+                      )}
+                      Incorporar [ADMIN CIENTE]
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyId === g.id}
                       onClick={() => aprovarGeral(g)}
                       className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#27564d] hover:bg-[#1b3d37] text-white text-xs font-semibold px-4"
                     >
@@ -766,7 +1015,9 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
                       </span>
                       <span className="text-[#556b65]">{fmtDataHora(g.quando)}</span>
                     </div>
-                    <p className="text-sm text-[#14221f]">{g.texto}</p>
+                    <p className="text-sm text-[#14221f] whitespace-pre-line">
+                      <ObservacaoTexto texto={g.texto} />
+                    </p>
                   </div>
                   <button
                     type="button"
@@ -857,6 +1108,241 @@ export function AdminPendenciasTab({ painel, onRefresh }: AdminPendenciasTabProp
           await onRefresh();
         }}
       />
-    </div>
+      </div>
+
+      {/* Folha de Impressão em Dois Blocos Separados (Materiais / Viaturas / Gerais) */}
+      <section className="hidden print:block space-y-5 text-black">
+        <header className="border-b-2 border-[#27564d] pb-3">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-[#27564d]">
+            2ª Companhia de Bombeiros Militar — Araguari • Administração do Mapa Carga
+          </p>
+          <h1 className="text-lg font-extrabold text-[#14221f] mt-0.5">
+            {modalidadeImpressao === 'materiais'
+              ? 'Materiais — Pendências Abertas e Itens Incorporados com [RECEBIDO / ADMIN CIENTE]'
+              : modalidadeImpressao === 'viaturas'
+                ? 'Viaturas — Ocorrências Abertas e Sistemas com [RECEBIDO / ADMIN CIENTE]'
+                : 'Ocorrências Gerais — Pendentes de Análise e Incorporadas com [RECEBIDO / ADMIN CIENTE]'}
+          </h1>
+          <p className="text-xs text-[#556b65] mt-1 font-mono-num">
+            Emitido em: {fmtDataHora(new Date().toISOString())}
+          </p>
+        </header>
+
+        {modalidadeImpressao === 'materiais' && (
+          <>
+            <div className="space-y-2.5">
+              <h2 className="text-sm font-bold uppercase tracking-wide border-b border-[#d4deda] pb-1 text-[#14221f]">
+                Bloco 1 — Alterações Pendentes Ainda Não Processadas ({painel.pendentesMateriais.length})
+              </h2>
+              {painel.pendentesMateriais.length === 0 ? (
+                <p className="text-xs text-[#556b65]">Nenhuma alteração de material pendente no momento.</p>
+              ) : (
+                <div className="space-y-2">
+                  {painel.pendentesMateriais.map((m) => (
+                    <div key={m.id} className="border border-[#cccccc] rounded-lg p-2.5 text-xs space-y-1 print-card">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-[#14221f]">
+                          [{m.unidadeNome || m.unidade}] {m.itemNome}
+                        </span>
+                        <span className="font-mono-num text-[#556b65]">
+                          {m.tipo === 'QUANTIDADE' ? 'Diferença de Qtd' : 'Condição / Avaria'} • {fmtDataHora(m.criadoEm)}
+                        </span>
+                      </div>
+                      <p className="text-[#556b65]">
+                        Compartimento: <strong>{m.grupo || '—'}</strong>
+                        {m.conjuntoNome ? ` • Conjunto: ${m.conjuntoNome}` : ''}
+                        {m.quantidadeOficial !== null ? ` • Qtd oficial atual: ${m.quantidadeOficial}` : ''}
+                        {` • Origem: ${m.origin || 'NÃO INFORMADA'} • Conferências: ${m.verificacoes}`}
+                      </p>
+                      <p className="text-[#14221f] whitespace-pre-line">
+                        <strong>Relato inicial:</strong> {m.descricao}
+                        {m.tipo === 'QUANTIDADE' && m.quantidade !== '' ? ` (Qtd: ${m.quantidade})` : ''}
+                      </p>
+                      {m.descricaoRecente && (
+                        <p className="text-[#9e5a08] whitespace-pre-line">
+                          <strong>Atualização recente:</strong> {m.descricaoRecente}
+                          {m.tipo === 'QUANTIDADE' && m.quantidadeRecente !== '' ? ` (Qtd: ${m.quantidadeRecente})` : ''}
+                        </p>
+                      )}
+                      {m.observacaoOficialAtual && (
+                        <p className="text-[#14221f] whitespace-pre-line">
+                          <strong>Obs. oficial vigente:</strong>{' '}
+                          <ObservacaoTexto texto={m.observacaoOficialAtual} />
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2.5 pt-2">
+              <h2 className="text-sm font-bold uppercase tracking-wide border-b border-[#d4deda] pb-1 text-[#14221f]">
+                Bloco 2 — Itens Incorporados ao Mapa Carga com {TAG_ADMIN_CIENTE} ({painel.cientesMateriais.length})
+              </h2>
+              {painel.cientesMateriais.length === 0 ? (
+                <p className="text-xs text-[#556b65]">
+                  Nenhum material com observação {TAG_ADMIN_CIENTE} vigente no mapa oficial.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {painel.cientesMateriais.map((c) => (
+                    <div
+                      key={`${c.unidade}-${c.itemId}`}
+                      className="border border-[#cccccc] rounded-lg p-2.5 text-xs space-y-1 print-card"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-[#14221f]">
+                          [{c.unidadeNome}] {c.quantidade !== null ? `${String(c.quantidade).padStart(2, '0')} × ` : ''}
+                          {c.itemNome}
+                        </span>
+                        <span className="font-mono-num text-[#556b65]">Versão #{c.versaoNumero}</span>
+                      </div>
+                      <p className="text-[#556b65]">
+                        Compartimento: <strong>{c.grupo || '—'}</strong>
+                        {c.conjuntoNome ? ` • Conjunto: ${c.conjuntoNome}` : ''}
+                      </p>
+                      <p className="text-[#14221f] whitespace-pre-line">
+                        <ObservacaoTexto texto={c.observacaoOficial} />
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {modalidadeImpressao === 'viaturas' && (
+          <>
+            <div className="space-y-2.5">
+              <h2 className="text-sm font-bold uppercase tracking-wide border-b border-[#d4deda] pb-1 text-[#14221f]">
+                Bloco 1 — Ocorrências Pendentes Ainda Não Processadas ({painel.pendentesViatura.length})
+              </h2>
+              {painel.pendentesViatura.length === 0 ? (
+                <p className="text-xs text-[#556b65]">Nenhuma ocorrência de viatura pendente no momento.</p>
+              ) : (
+                <div className="space-y-2">
+                  {painel.pendentesViatura.map((v) => (
+                    <div key={v.id} className="border border-[#cccccc] rounded-lg p-2.5 text-xs space-y-1 print-card">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-[#14221f]">
+                          [{v.viatura}] {v.item}
+                        </span>
+                        <span className="font-mono-num text-[#556b65]">{fmtDataHora(v.quando)}</span>
+                      </div>
+                      <p className="text-[#556b65]">
+                        Relator: <strong>{v.militar || '—'}</strong> ({v.ala || '—'}) • Acompanhamentos: {v.acompanhamentos}
+                      </p>
+                      <p className="text-[#14221f] whitespace-pre-line">
+                        <strong>Ocorrência:</strong> {v.descricao}
+                      </p>
+                      {v.ultimaConfirmacao && (
+                        <p className="text-[#9e5a08] whitespace-pre-line">
+                          <strong>Última confirmação ({v.ultimaConfirmacao.resultado}):</strong>{' '}
+                          {v.ultimaConfirmacao.observacao || 'Sem texto adicional'} — {fmtDataHora(v.ultimaConfirmacao.quando)}
+                        </p>
+                      )}
+                      {v.observacaoAtual && (
+                        <p className="text-[#14221f] whitespace-pre-line">
+                          <strong>Obs. oficial vigente:</strong>{' '}
+                          <ObservacaoTexto texto={v.observacaoAtual} />
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2.5 pt-2">
+              <h2 className="text-sm font-bold uppercase tracking-wide border-b border-[#d4deda] pb-1 text-[#14221f]">
+                Bloco 2 — Sistemas Incorporados no Checklist com {TAG_ADMIN_CIENTE} ({painel.cientesViatura.length})
+              </h2>
+              {painel.cientesViatura.length === 0 ? (
+                <p className="text-xs text-[#556b65]">
+                  Nenhum sistema de viatura com observação {TAG_ADMIN_CIENTE} vigente.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {painel.cientesViatura.map((c) => (
+                    <div
+                      key={`${c.unidade}-${c.itemId}`}
+                      className="border border-[#cccccc] rounded-lg p-2.5 text-xs space-y-1 print-card"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-[#14221f]">
+                          [{c.viatura}] {c.item}
+                        </span>
+                        <span className="font-mono-num text-[#556b65]">Versão #{c.versaoNumero}</span>
+                      </div>
+                      <p className="text-[#14221f] whitespace-pre-line">
+                        <ObservacaoTexto texto={c.observacaoOficial} />
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {modalidadeImpressao === 'gerais' && (
+          <>
+            <div className="space-y-2.5">
+              <h2 className="text-sm font-bold uppercase tracking-wide border-b border-[#d4deda] pb-1 text-[#14221f]">
+                Bloco 1 — Ocorrências Gerais Pendentes de Análise ({painel.geraisPendentes.length})
+              </h2>
+              {painel.geraisPendentes.length === 0 ? (
+                <p className="text-xs text-[#556b65]">Nenhuma ocorrência geral pendente de análise.</p>
+              ) : (
+                <div className="space-y-2">
+                  {painel.geraisPendentes.map((g) => (
+                    <div key={g.id} className="border border-[#cccccc] rounded-lg p-2.5 text-xs space-y-1 print-card">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-[#14221f]">
+                          [{g.nomeUnidade} — {g.modalidade}]
+                        </span>
+                        <span className="font-mono-num text-[#556b65]">
+                          {g.militar} ({g.ala}) • {fmtDataHora(g.quando)}
+                        </span>
+                      </div>
+                      <p className="text-[#14221f] whitespace-pre-line">{g.texto}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2.5 pt-2">
+              <h2 className="text-sm font-bold uppercase tracking-wide border-b border-[#d4deda] pb-1 text-[#14221f]">
+                Bloco 2 — Ocorrências Gerais Incorporadas com {TAG_ADMIN_CIENTE} ({geraisCientes.length})
+              </h2>
+              {geraisCientes.length === 0 ? (
+                <p className="text-xs text-[#556b65]">
+                  Nenhuma ocorrência geral vigente com a marcação {TAG_ADMIN_CIENTE}.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {geraisCientes.map((g) => (
+                    <div key={g.id} className="border border-[#cccccc] rounded-lg p-2.5 text-xs space-y-1 print-card">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-[#14221f]">
+                          [{g.nomeUnidade} — {g.modalidade}]
+                        </span>
+                        <span className="font-mono-num text-[#556b65]">{fmtDataHora(g.quando)}</span>
+                      </div>
+                      <p className="text-[#14221f] whitespace-pre-line">
+                        <ObservacaoTexto texto={g.texto} />
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </section>
+    </>
   );
 }
